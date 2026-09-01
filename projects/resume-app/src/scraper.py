@@ -64,31 +64,80 @@ async def _parse_job_card(card) -> Optional[dict]:
         return None
 
 
-async def _fetch_one_description(page: Page, url: str) -> str:
-    """Navigate to a job page and return the description text."""
+async def _extract_description_from_page(page: Page) -> str:
+    """
+    Try every known selector, then fall back to JSON-LD schema embedded in the page.
+    LinkedIn always embeds a jobPosting schema even on throttled pages.
+    """
+    import json as _json
+
+    # 1. Standard CSS selectors (authenticated session)
+    for selector in [
+        ".show-more-less-html__markup",
+        ".jobs-description-content__text",
+        ".description__text--rich",
+        ".description__text",
+        "#job-details",
+    ]:
+        el = await page.query_selector(selector)
+        if el:
+            text = (await el.inner_text()).strip()
+            if len(text) > 50:
+                return text
+
+    # 2. JSON-LD schema — present even on partially blocked pages
     try:
-        await page.goto(url, wait_until="domcontentloaded", timeout=20000)
-        await _random_delay(2.0, 4.0)
+        scripts = await page.query_selector_all('script[type="application/ld+json"]')
+        for script in scripts:
+            raw = await script.inner_text()
+            data = _json.loads(raw)
+            desc = data.get("description", "")
+            if len(desc) > 50:
+                # Strip HTML tags from the schema description
+                import re
+                clean = re.sub(r"<[^>]+>", " ", desc)
+                clean = re.sub(r"\s+", " ", clean).strip()
+                if len(clean) > 50:
+                    return clean
+    except Exception:
+        pass
 
-        for selector in [
-            ".show-more-less-html__markup",
-            ".description__text",
-            ".description__text--rich",
-            ".jobs-description-content__text",
-            "#job-details",
-        ]:
-            el = await page.query_selector(selector)
-            if el:
-                text = (await el.inner_text()).strip()
-                if len(text) > 50:
-                    return text
+    return ""
 
-        # Detect login wall
-        body = await page.inner_text("body")
-        if "Sign in" in body and len(body) < 2000:
-            logger.log_debug(f"LinkedIn login wall hit: {url}")
-    except Exception as e:
-        logger.log_debug(f"Description fetch failed for {url}: {e}")
+
+async def _fetch_one_description(page: Page, url: str) -> str:
+    """
+    Navigate to a job page and return the description text.
+    Retries once with a longer delay on login wall or empty result.
+    """
+    for attempt in range(2):
+        try:
+            await page.goto(url, wait_until="domcontentloaded", timeout=25000)
+            await _random_delay(2.5 + attempt * 2.0, 4.5 + attempt * 2.0)
+
+            # Detect login wall early
+            body = await page.inner_text("body")
+            if "Sign in" in body and len(body) < 3000:
+                logger.log_debug(f"LinkedIn login wall (attempt {attempt+1}): {url}")
+                if attempt == 0:
+                    await _random_delay(4.0, 7.0)  # back off before retry
+                    continue
+                break
+
+            text = await _extract_description_from_page(page)
+            if text:
+                return text
+
+            if attempt == 0:
+                logger.log_debug(f"No description found (attempt 1), retrying: {url}")
+                await _random_delay(3.0, 5.0)
+
+        except Exception as e:
+            logger.log_debug(f"Description fetch error (attempt {attempt+1}) {url}: {e}")
+            if attempt == 0:
+                await _random_delay(3.0, 5.0)
+
+    logger.log_debug(f"Description unavailable after retries: {url}")
     return ""
 
 
