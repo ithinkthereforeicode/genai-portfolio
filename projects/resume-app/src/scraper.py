@@ -22,6 +22,7 @@ SESSION_FILE = Path(__file__).parent.parent / "data" / "linkedin_session.json"
 def _sanitize_cookies(cookies: list) -> list:
     """
     Normalize cookies to Playwright's expected format.
+    - Drop cookies whose value contains non-printable/binary characters (bad decrypt)
     - sameSite must be "Strict", "Lax", or "None"; "None" requires secure=True
     - path defaults to "/"
     - drop cookies with empty name or value
@@ -29,7 +30,16 @@ def _sanitize_cookies(cookies: list) -> list:
     VALID_SAMESITE = {"Strict", "Lax", "None"}
     clean = []
     for c in cookies:
-        if not c.get("name") or not c.get("value"):
+        name = c.get("name", "")
+        value = c.get("value", "")
+        if not name or not value:
+            continue
+        # Reject if value has non-printable ASCII (garbled decryption)
+        try:
+            value.encode("ascii")
+            if any(ord(ch) < 32 for ch in value):
+                continue
+        except (UnicodeEncodeError, UnicodeDecodeError):
             continue
         is_secure = bool(c.get("secure", False))
         raw_ss = c.get("sameSite", "Lax")
