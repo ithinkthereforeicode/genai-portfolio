@@ -76,23 +76,52 @@ async def _random_delay(min_s: float = 1.0, max_s: float = 3.0) -> None:
 
 
 async def _parse_job_card(card) -> Optional[dict]:
-    """Extract job metadata from a LinkedIn search card. No description yet."""
+    """
+    Extract job metadata from a LinkedIn search card.
+    Handles both anonymous (base-card) and authenticated (job-card-list) layouts.
+    """
     try:
-        title_el  = await card.query_selector(".job-card-list__title, .base-search-card__title")
-        company_el = await card.query_selector(".job-card-container__primary-description, .base-search-card__subtitle")
-        location_el = await card.query_selector(".job-card-container__metadata-item, .job-search-card__location")
-        link_el   = await card.query_selector("a.job-card-list__title, a.base-card__full-link")
-        time_el   = await card.query_selector("time")
+        # Title — authenticated uses job-card-list__title--link or span inside it
+        title_el = await card.query_selector(
+            ".job-card-list__title, .job-card-list__title--link, "
+            ".base-search-card__title, .jobs-unified-top-card__job-title"
+        )
+        # Company
+        company_el = await card.query_selector(
+            ".job-card-container__primary-description, "
+            ".job-card-list__company-name, "
+            ".base-search-card__subtitle, "
+            ".job-card-container__company-name"
+        )
+        # Location
+        location_el = await card.query_selector(
+            ".job-card-container__metadata-item, "
+            ".job-search-card__location, "
+            ".job-card-container__metadata-wrapper li"
+        )
+        # Link — authenticated wraps in <a class="job-card-list__title--link">
+        link_el = await card.query_selector(
+            "a.job-card-list__title--link, "
+            "a.job-card-list__title, "
+            "a.base-card__full-link, "
+            "a[href*='/jobs/view/']"
+        )
+        time_el = await card.query_selector("time")
 
         if not title_el or not link_el:
             return None
+
+        url = await link_el.get_attribute("href") or ""
+        # Strip tracking params — keep the stable /jobs/view/.../ part
+        if "?" in url:
+            url = url.split("?")[0]
 
         return {
             "title":       (await title_el.inner_text()).strip(),
             "company":     (await company_el.inner_text()).strip() if company_el else "Unknown",
             "location":    (await location_el.inner_text()).strip() if location_el else "Unknown",
             "posted_date": await time_el.get_attribute("datetime") if time_el else "",
-            "url":         await link_el.get_attribute("href") or "",
+            "url":         url,
             "description": "",
         }
     except Exception:
@@ -181,8 +210,16 @@ async def _scroll_to_load_cards(page, max_results: int, screenshot_dir) -> list:
     Scroll down the LinkedIn search page until we have max_results cards
     or no new cards appear (end of results).
     Returns the list of card elements.
+    Handles both authenticated (jobs-search-results__list-item) and
+    anonymous (base-card) LinkedIn layouts.
     """
-    CARD_SEL = ".job-card-list__entity-lockup, .base-card"
+    # Authenticated LinkedIn uses different selectors than anonymous
+    CARD_SEL = (
+        ".job-card-list__entity-lockup, "
+        ".base-card, "
+        ".jobs-search-results__list-item, "
+        ".scaffold-layout__list-item"
+    )
     prev_count = 0
     stall_rounds = 0
 
@@ -260,6 +297,13 @@ async def scrape_job_cards(
         page = await ctx.new_page()
 
         try:
+            # Warm up the session — visiting linkedin.com first lets LinkedIn set
+            # companion cookies (JSESSIONID etc.) which prevents redirect loops on
+            # subsequent authenticated requests.
+            if session:
+                await page.goto("https://www.linkedin.com", wait_until="domcontentloaded", timeout=15000)
+                await _random_delay(1.5, 2.5)
+
             await page.goto(search_url, wait_until="domcontentloaded", timeout=30000)
             await _random_delay(2.0, 4.0)
 
