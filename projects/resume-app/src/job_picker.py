@@ -49,8 +49,8 @@ async def _search_one_track(track_name: str, criteria: dict, run_id: str = ""):
     max_days = criteria.get("posting", {}).get("max_days", 1)
     domain_excludes = [kw.lower() for kw in track_cfg.get("keywords", {}).get("domain_exclude", [])]
 
-    logger.log_event(f"Scraping track: {track_name} — last {max_days} days")
-    logger.log_debug(f"LinkedIn query: {query}")
+    logger.log_event(f"Scraping track: {track_name} — query: \"{query[:80]}\" (last {max_days} days)")
+    logger.log_debug(f"LinkedIn query (full): {query}")
 
     # Phase 1 — scrape cards (one page, fast)
     cards = await scrape_job_cards(query, location, max_results=60, max_days=max_days, run_id=run_id)
