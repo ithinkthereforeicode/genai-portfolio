@@ -20,11 +20,7 @@ from pathlib import Path
 
 SESSION_FILE = Path(__file__).parent.parent / "data" / "linkedin_session.json"
 
-# Chrome cookie DB locations (newest Chrome puts it under Network/)
-COOKIE_PATHS = [
-    Path.home() / "Library/Application Support/Google/Chrome/Default/Network/Cookies",
-    Path.home() / "Library/Application Support/Google/Chrome/Default/Cookies",
-]
+CHROME_BASE = Path.home() / "Library/Application Support/Google/Chrome"
 
 
 def get_chrome_key() -> bytes:
@@ -63,12 +59,32 @@ def decrypt_cookie(encrypted: bytes, key: bytes) -> str:
 
 
 def find_cookie_db() -> Path:
-    for p in COOKIE_PATHS:
-        if p.exists():
-            return p
-    raise FileNotFoundError(
-        "Chrome cookie database not found. Make sure Chrome is installed."
-    )
+    """Scan all Chrome profiles and return the one with the most LinkedIn cookies."""
+    candidates = list(CHROME_BASE.glob("*/Network/Cookies")) + list(CHROME_BASE.glob("*/Cookies"))
+    if not candidates:
+        raise FileNotFoundError("Chrome cookie database not found. Make sure Chrome is installed.")
+
+    best_path, best_count = None, 0
+    for p in candidates:
+        tmp = Path(tempfile.mktemp(suffix=".db"))
+        try:
+            shutil.copy2(p, tmp)
+            con = sqlite3.connect(str(tmp))
+            cur = con.execute("SELECT COUNT(*) FROM cookies WHERE host_key LIKE '%linkedin%'")
+            n = cur.fetchone()[0]
+            con.close()
+            if n > best_count:
+                best_count, best_path = n, p
+        except Exception:
+            pass
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    if best_path and best_count > 0:
+        return best_path
+    if candidates:
+        return candidates[0]  # fallback: first found even if no LinkedIn cookies yet
+    raise FileNotFoundError("No Chrome cookie DB found.")
 
 
 def main():
@@ -110,15 +126,23 @@ def main():
             if not value:
                 continue
 
+            is_secure = bool(secure)
+            # sameSite must be "Strict", "Lax", or "None".
+            # "None" is only valid when secure=True; fall back to "Lax" otherwise.
+            same_site = "None" if is_secure else "Lax"
+
+            # Chrome epoch (Jan 1 1601) → Unix epoch: subtract 11644473600 seconds
+            unix_expires = (expires / 1_000_000 - 11_644_473_600) if expires else -1
+
             cookies.append({
                 "name":     name,
                 "value":    value,
                 "domain":   host,
-                "path":     path,
-                "expires":  (expires / 1_000_000 - 11_644_473_600) if expires else -1,
+                "path":     path or "/",
+                "expires":  unix_expires,
                 "httpOnly": bool(httponly),
-                "secure":   bool(secure),
-                "sameSite": "None",
+                "secure":   is_secure,
+                "sameSite": same_site,
             })
         con.close()
     except Exception as e:

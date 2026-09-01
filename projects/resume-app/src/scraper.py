@@ -19,12 +19,37 @@ from src.logger import logger
 SESSION_FILE = Path(__file__).parent.parent / "data" / "linkedin_session.json"
 
 
+def _sanitize_cookies(cookies: list) -> list:
+    """
+    Normalize cookies to Playwright's expected format.
+    - sameSite must be "Strict", "Lax", or "None"; "None" requires secure=True
+    - path defaults to "/"
+    - drop cookies with empty name or value
+    """
+    VALID_SAMESITE = {"Strict", "Lax", "None"}
+    clean = []
+    for c in cookies:
+        if not c.get("name") or not c.get("value"):
+            continue
+        is_secure = bool(c.get("secure", False))
+        raw_ss = c.get("sameSite", "Lax")
+        if raw_ss not in VALID_SAMESITE:
+            raw_ss = "Lax"
+        if raw_ss == "None" and not is_secure:
+            raw_ss = "Lax"
+        clean.append({**c, "path": c.get("path") or "/", "sameSite": raw_ss})
+    return clean
+
+
 def _load_session() -> Optional[dict]:
-    """Load saved LinkedIn session state if available."""
+    """Load and sanitize saved LinkedIn session state if available."""
     if SESSION_FILE.exists():
         import json
         with open(SESSION_FILE) as f:
-            return json.load(f)
+            data = json.load(f)
+        if "cookies" in data:
+            data["cookies"] = _sanitize_cookies(data["cookies"])
+        return data
     return None
 
 
