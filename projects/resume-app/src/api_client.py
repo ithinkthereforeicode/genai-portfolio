@@ -150,3 +150,23 @@ def remove_tracked_job(url: str) -> bool:
         return True
     except requests.HTTPError:
         return False
+
+
+# ── Discard ───────────────────────────────────────────────────────────────────
+
+def discard_job(url: str) -> bool:
+    """Discard a job — marks seen so it never reappears in Results."""
+    try:
+        _post("/api/discard", {"url": url})
+        return True
+    except requests.HTTPError:
+        return False
+
+
+def auto_discard_old(max_age_days: int = 7) -> int:
+    """Trigger auto-discard of unactioned jobs from runs older than max_age_days."""
+    try:
+        result = _post("/api/discard/auto")
+        return result.get("discarded", 0)
+    except Exception:
+        return 0

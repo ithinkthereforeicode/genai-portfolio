@@ -41,8 +41,9 @@ TRACKS = {
 }
 
 STATUS_LABELS = {
-    "new":          "🆕 New",
-    "applied":      "📤 Applied",
+    "to_apply":     "📋 To Apply",
+    "new":          "📋 To Apply",   # legacy alias
+    "applied":      "✉️ Applied",
     "phone_screen": "📞 Phone Screen",
     "interview":    "🤝 Interview",
     "offer":        "🎉 Offer",
@@ -347,10 +348,8 @@ with tab_results:
                 if not jobs:
                     st.write("_No matching jobs._")
 
-                selected_jobs = []
                 for job in jobs:
                     score = job.get("fit_score", 0)
-                    # colour-coded score badge
                     if score >= 75:
                         badge = f"🟢 {score}/100"
                     elif score >= 50:
@@ -358,37 +357,30 @@ with tab_results:
                     else:
                         badge = f"🔴 {score}/100"
 
-                    cb_key = f"track_{run.get('run_id')}_{job.get('url', job.get('title'))}"
-                    checked = st.checkbox(
-                        f"{badge}  **{job.get('title')}** — {job.get('company')}",
-                        key=cb_key,
-                    )
-                    if checked:
-                        selected_jobs.append({**job, "run_id": run.get("run_id")})
+                    job_key = f"{run.get('run_id')}_{job.get('url', job.get('title'))}"
 
-                    with st.expander("Details", expanded=False):
+                    with st.expander(f"{badge}  **{job.get('title')}** — {job.get('company')}", expanded=False):
                         st.write(f"📍 {job.get('location')} · Posted: {job.get('posted_date')}")
                         if job.get("score_rationale"):
                             st.info(f"**Why this score:** {job['score_rationale']}")
-                        if job.get("gaps"):
-                            st.write("**Gaps:**", ", ".join(job["gaps"]))
                         if job.get("description"):
                             with st.expander("📄 Job Description", expanded=False):
                                 st.write(job["description"])
                         if job.get("url"):
-                            st.link_button("View on LinkedIn", job["url"])
+                            st.link_button("View on LinkedIn ↗", job["url"])
 
-                if selected_jobs:
-                    if st.button(f"📌 Track {len(selected_jobs)} selected", key=f"track_btn_{run.get('run_id')}"):
-                        added = 0
-                        for j in selected_jobs:
-                            ok = api_client.add_tracked_job(j)
-                            if ok:
-                                added += 1
-                                st.session_state["just_tracked_urls"].add(j["url"])
-                        if added:
-                            st.session_state["switch_to_tracking"] = True
-                            st.rerun()
+                        col_apply, col_discard = st.columns(2)
+                        with col_apply:
+                            if st.button("✅ Apply", key=f"apply_{job_key}", use_container_width=True):
+                                ok = api_client.add_tracked_job({**job, "run_id": run.get("run_id"), "status": "to_apply"})
+                                if ok:
+                                    st.session_state["just_tracked_urls"].add(job["url"])
+                                    st.session_state["switch_to_tracking"] = True
+                                    st.rerun()
+                        with col_discard:
+                            if st.button("🗑 Discard", key=f"discard_{job_key}", use_container_width=True):
+                                api_client.discard_job(job.get("url", ""))
+                                st.rerun()
 
             with col_tbd:
                 st.markdown(f"**⏳ TBD — no description ({len(tbd_jobs)})**")
@@ -418,18 +410,13 @@ with tab_results:
 with tab_tracking:
     st.header("📌 Application Tracking")
 
+    # Auto-discard jobs from runs older than 7 days that were never acted on
+    api_client.auto_discard_old(max_age_days=7)
+
     col_th1, col_th2 = st.columns([3, 1])
-    with col_th1:
-        status_filter = st.multiselect(
-            "Filter by status",
-            options=list(STATUS_LABELS.keys()),
-            format_func=lambda s: STATUS_LABELS[s],
-            default=[],
-            placeholder="All statuses",
-        )
     with col_th2:
         st.write("")
-        st.button("🔄 Refresh tracking")
+        st.button("🔄 Refresh")
 
     try:
         tracked = api_client.get_tracked_jobs()
@@ -437,34 +424,45 @@ with tab_tracking:
         tracked = []
         st.warning("Could not load tracking — is the API running?")
 
-    if status_filter:
-        tracked = [j for j in tracked if j.get("status") in status_filter]
-
     if not tracked:
-        st.info("No tracked jobs yet — check boxes in the Results tab and click 📌 Track.")
+        st.info("No tracked jobs yet — hit ✅ Apply on jobs in the Results tab.")
     else:
-        # Summary counts by status
         from collections import Counter
-        counts = Counter(j.get("status", "new") for j in tracked)
-        summary_cols = st.columns(len(STATUS_LABELS))
-        for i, (s, label) in enumerate(STATUS_LABELS.items()):
-            with summary_cols[i]:
-                st.metric(label, counts.get(s, 0))
 
-        st.divider()
+        # Normalise "new" (legacy) to "to_apply"
+        for j in tracked:
+            if j.get("status") == "new":
+                j["status"] = "to_apply"
 
         just_tracked = st.session_state.get("just_tracked_urls", set())
 
-        for job in tracked:
+        # Pipeline sections
+        SECTIONS = [
+            ("📋 To Apply",    ["to_apply"]),
+            ("✉️ Applied",     ["applied"]),
+            ("📞 In Progress", ["phone_screen", "interview"]),
+            ("✅ Done",        ["offer", "rejected", "passed"]),
+        ]
+
+        PIPELINE_STATUSES = ["to_apply", "applied", "phone_screen", "interview", "offer", "rejected", "passed"]
+
+        # Summary bar
+        counts = Counter(j.get("status", "to_apply") for j in tracked)
+        cols = st.columns(4)
+        for i, (label, statuses) in enumerate(SECTIONS):
+            total = sum(counts.get(s, 0) for s in statuses)
+            cols[i].metric(label, total)
+
+        st.divider()
+
+        def _render_job_card(job, expanded=False):
             score = job.get("fit_score", 0)
             badge = f"🟢 {score}" if score >= 75 else f"🟡 {score}" if score >= 50 else f"🔴 {score}"
-            current_status = job.get("status", "new")
-            is_new = job.get("url") in just_tracked
+            current_status = job.get("status", "to_apply")
 
             with st.expander(
-                f"{STATUS_LABELS.get(current_status, current_status)}  |  "
                 f"**{job.get('title')}** — {job.get('company')}  ·  {badge}/100",
-                expanded=is_new,
+                expanded=expanded,
             ):
                 col_a, col_b = st.columns([2, 3])
                 with col_a:
@@ -477,14 +475,26 @@ with tab_tracking:
                         with st.expander("📄 Job Description", expanded=False):
                             st.write(job["description"])
                     if job.get("url"):
-                        st.link_button("View on LinkedIn", job["url"])
+                        st.link_button("View on LinkedIn ↗", job["url"])
 
                 with col_b:
+                    # Quick action buttons for To Apply section
+                    if current_status == "to_apply":
+                        qcol1, qcol2 = st.columns(2)
+                        with qcol1:
+                            if st.button("✉️ Mark Applied", key=f"mark_applied_{job['url']}", use_container_width=True):
+                                api_client.update_tracked_job(url=job["url"], status="applied")
+                                st.rerun()
+                        with qcol2:
+                            if st.button("🗑 Remove", key=f"rm_{job['url']}", use_container_width=True):
+                                api_client.remove_tracked_job(job["url"])
+                                st.rerun()
+
                     new_status = st.selectbox(
                         "Status",
-                        options=list(STATUS_LABELS.keys()),
-                        format_func=lambda s: STATUS_LABELS[s],
-                        index=list(STATUS_LABELS.keys()).index(current_status),
+                        options=PIPELINE_STATUSES,
+                        format_func=lambda s: STATUS_LABELS.get(s, s),
+                        index=PIPELINE_STATUSES.index(current_status) if current_status in PIPELINE_STATUSES else 0,
                         key=f"status_{job['url']}",
                     )
                     new_notes = st.text_area(
@@ -493,20 +503,26 @@ with tab_tracking:
                         height=80,
                         key=f"notes_{job['url']}",
                     )
-                    col_save, col_remove = st.columns(2)
-                    with col_save:
-                        if st.button("💾 Save", key=f"save_{job['url']}"):
-                            ok = api_client.update_tracked_job(
-                                url=job["url"],
-                                status=new_status,
-                                notes=new_notes,
-                            )
-                            st.success("Saved!") if ok else st.error("Save failed.")
-                    with col_remove:
-                        if st.button("🗑 Remove", key=f"remove_{job['url']}"):
-                            ok = api_client.remove_tracked_job(job["url"])
-                            st.success("Removed.") if ok else st.error("Remove failed.")
+                    scol1, scol2 = st.columns(2)
+                    with scol1:
+                        if st.button("💾 Save", key=f"save_{job['url']}", use_container_width=True):
+                            api_client.update_tracked_job(url=job["url"], status=new_status, notes=new_notes)
                             st.rerun()
+                    with scol2:
+                        if current_status != "to_apply":  # already shown above for to_apply
+                            if st.button("🗑 Remove", key=f"remove_{job['url']}", use_container_width=True):
+                                api_client.remove_tracked_job(job["url"])
+                                st.rerun()
+
+        for section_label, section_statuses in SECTIONS:
+            section_jobs = [j for j in tracked if j.get("status") in section_statuses]
+            if not section_jobs:
+                continue
+            st.subheader(f"{section_label} ({len(section_jobs)})")
+            for job in section_jobs:
+                is_new = job.get("url") in just_tracked
+                _render_job_card(job, expanded=is_new)
+            st.divider()
 
         # Clear the just-tracked highlight after rendering
         st.session_state["just_tracked_urls"] = set()

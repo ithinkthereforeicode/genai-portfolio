@@ -194,3 +194,49 @@ def mark_seen(urls: List[str]) -> None:
 def is_seen(url: str) -> bool:
     """Return True if this job URL has been shown in a prior run."""
     return _extract_job_id(url) in get_seen_ids()
+
+
+def discard_job(url: str) -> None:
+    """
+    Explicitly discard a job — mark it seen so it never reappears.
+    Does not create a tracking entry.
+    """
+    mark_seen([url])
+
+
+def auto_discard_old_results(max_age_days: int = 7) -> int:
+    """
+    Scan all runs. For any run older than max_age_days, take every kept job
+    that was never added to tracking and mark it seen (auto-discard).
+    Returns the number of jobs auto-discarded.
+    """
+    from datetime import datetime, timezone, timedelta
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=max_age_days)
+    tracked_urls = {j.url for j in get_tracked_jobs()}
+    discarded = 0
+
+    store_dir = _store_dir()
+    if not store_dir.exists():
+        return 0
+
+    for path in store_dir.glob("*.json"):
+        try:
+            with open(path) as f:
+                data = json.load(f)
+            # run_id format: YYYY-MM-DD-HHMM — parse as UTC
+            run_id = data.get("run_id", "")
+            run_dt = datetime.strptime(run_id, "%Y-%m-%d-%H%M").replace(tzinfo=timezone.utc)
+            if run_dt >= cutoff:
+                continue  # still fresh, skip
+
+            # Old run — discard kept jobs that were never tracked
+            for job in data.get("jobs", []):
+                url = job.get("url", "")
+                if url and url not in tracked_urls and not is_seen(url):
+                    discard_job(url)
+                    discarded += 1
+        except Exception:
+            continue
+
+    return discarded

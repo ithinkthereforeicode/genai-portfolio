@@ -3,7 +3,8 @@ from dataclasses import dataclass, field
 from typing import List, Literal, Optional
 
 TriggeredBy = Literal["ui", "schedule", "claude-mobile"]
-TrackingStatus = Literal["new", "applied", "phone_screen", "interview", "offer", "rejected", "passed"]
+TrackingStatus = Literal["to_apply", "applied", "phone_screen", "interview", "offer", "rejected", "passed", "new"]
+# "new" kept for backwards-compatibility with old tracked jobs; "to_apply" is the new entry status
 
 @dataclass
 class JobResult:
@@ -37,7 +38,7 @@ class TrackedJob:
     track: str
     run_id: str
     added_at: str
-    status: TrackingStatus = "new"
+    status: TrackingStatus = "to_apply"
     notes: str = ""
     description: str = ""
     score_rationale: str = ""

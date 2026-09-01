@@ -184,6 +184,25 @@ def delete_tracking(url: str):
     return {"status": "removed"}
 
 
+# ── Discard ───────────────────────────────────────────────────────────────────
+
+@app.post("/api/discard")
+def discard_job(data: dict):
+    """Mark a job as discarded — adds to seen_urls so it never reappears."""
+    url = data.get("url", "")
+    if not url:
+        raise HTTPException(status_code=400, detail="url required")
+    store.discard_job(url)
+    return {"status": "discarded"}
+
+
+@app.post("/api/discard/auto")
+def auto_discard():
+    """Auto-discard kept jobs from runs older than 7 days that were never tracked."""
+    n = store.auto_discard_old_results(max_age_days=7)
+    return {"discarded": n}
+
+
 # ── Logs ──────────────────────────────────────────────────────────────────────
 
 @app.get("/api/logs/latest")
