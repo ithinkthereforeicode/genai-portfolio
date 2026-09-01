@@ -1,77 +1,79 @@
 """
-save_linkedin_session.py — One-time script to save your LinkedIn session.
+save_linkedin_session.py — Extract LinkedIn session from your real Chrome browser.
 
-Run this ONCE from your terminal:
+Requirements:
+  1. Be logged into LinkedIn in Chrome right now (you already are).
+  2. Run this script — it reads cookies directly from Chrome's database.
+     No new browser window needed.
+
+Run:
   cd projects/resume-app
   venv/bin/python scripts/save_linkedin_session.py
-
-Uses your real Chrome browser (with your Google account already signed in),
-so "Continue with Google" works out of the box.
-
-When you see your LinkedIn feed, press Enter in the terminal.
-Your session is saved to data/linkedin_session.json and reused by the scraper.
 """
 
-import asyncio
 import json
-import shutil
-import tempfile
 from pathlib import Path
-from playwright.async_api import async_playwright
 
 SESSION_FILE = Path(__file__).parent.parent / "data" / "linkedin_session.json"
 
-# Mac path to your Chrome user profile (Default profile)
-CHROME_PROFILE = Path.home() / "Library/Application Support/Google/Chrome"
 
+def main():
+    try:
+        import browser_cookie3
+    except ImportError:
+        print("❌ Missing dependency. Run: venv/bin/pip install browser-cookie3")
+        return
 
-async def main():
-    # Copy Chrome profile to a temp dir so we don't conflict with a running Chrome
-    tmp_profile = Path(tempfile.mkdtemp(prefix="linkedin_chrome_"))
-    print(f"Copying Chrome profile to temp dir (for Google auth)...")
+    print("Reading LinkedIn cookies from Chrome...")
+    print("  (Chrome must be open with LinkedIn logged in)")
+    print()
 
-    # Copy only the Default profile — faster than the full profile dir
-    src = CHROME_PROFILE / "Default"
-    dst = tmp_profile / "Default"
-    if src.exists():
-        shutil.copytree(src, dst, ignore=shutil.ignore_patterns(
-            "Cache", "Code Cache", "GPUCache", "Service Worker", "CacheStorage",
-            "blob_storage", "*.log", "Crashpad",
-        ))
-        print("  ✓ Profile copied (Google already signed in)")
+    try:
+        # Reads cookies from Chrome's on-disk database (decrypts via macOS Keychain)
+        cj = browser_cookie3.chrome(domain_name=".linkedin.com")
+    except Exception as e:
+        print(f"❌ Could not read Chrome cookies: {e}")
+        print()
+        print("Make sure Chrome is running and you're logged into LinkedIn.")
+        return
+
+    cookies = []
+    for c in cj:
+        cookies.append({
+            "name":     c.name,
+            "value":    c.value,
+            "domain":   c.domain,
+            "path":     c.path,
+            "expires":  c.expires if c.expires else -1,
+            "httpOnly": bool(c.has_nonstandard_attr("HttpOnly")),
+            "secure":   bool(c.secure),
+            "sameSite": "None",
+        })
+
+    if not cookies:
+        print("❌ No LinkedIn cookies found in Chrome.")
+        print("   Make sure you're logged into linkedin.com in Chrome.")
+        return
+
+    # Playwright storage_state format
+    storage = {
+        "cookies": cookies,
+        "origins": [],
+    }
+
+    SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with open(SESSION_FILE, "w") as f:
+        json.dump(storage, f, indent=2)
+
+    li_at = next((c["name"] for c in cookies if c["name"] == "li_at"), None)
+    print(f"✅ Saved {len(cookies)} LinkedIn cookies to {SESSION_FILE}")
+    if li_at:
+        print("   Found li_at session token — authentication will work.")
     else:
-        print("  ⚠ Chrome profile not found — you'll need to sign into Google manually")
-
+        print("   ⚠ li_at token not found — you may not be fully logged in.")
     print()
-    print("Opening Chrome — sign into LinkedIn (Continue with Google), then press Enter here.")
-    print()
-
-    async with async_playwright() as pw:
-        browser = await pw.chromium.launch_persistent_context(
-            user_data_dir=str(tmp_profile),
-            channel="chrome",          # use your real installed Chrome
-            headless=False,
-            args=["--no-first-run", "--no-default-browser-check"],
-        )
-
-        page = browser.pages[0] if browser.pages else await browser.new_page()
-        await page.goto("https://www.linkedin.com/feed/")
-
-        input("  → Press Enter once you can see your LinkedIn feed: ")
-
-        storage = await browser.storage_state()
-
-        SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with open(SESSION_FILE, "w") as f:
-            json.dump(storage, f, indent=2)
-
-        print(f"\n✅ Session saved to {SESSION_FILE}")
-        print("   The scraper will now use this session automatically.")
-        await browser.close()
-
-    # Clean up temp profile
-    shutil.rmtree(tmp_profile, ignore_errors=True)
+    print("The scraper will now use this session automatically on every run.")
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()
