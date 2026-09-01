@@ -1,79 +1,161 @@
 """
-save_linkedin_session.py — Extract LinkedIn session from your real Chrome browser.
+save_linkedin_session.py — Extract LinkedIn session from Chrome on macOS.
 
-Requirements:
-  1. Be logged into LinkedIn in Chrome right now (you already are).
-  2. Run this script — it reads cookies directly from Chrome's database.
-     No new browser window needed.
+Reads Chrome's cookie SQLite file directly, decrypts with the macOS Keychain key.
+No browser window needed — just have Chrome open with LinkedIn logged in.
 
 Run:
   cd projects/resume-app
   venv/bin/python scripts/save_linkedin_session.py
 """
 
+import glob
+import hashlib
 import json
+import shutil
+import sqlite3
+import subprocess
+import tempfile
 from pathlib import Path
 
 SESSION_FILE = Path(__file__).parent.parent / "data" / "linkedin_session.json"
 
+# Chrome cookie DB locations (newest Chrome puts it under Network/)
+COOKIE_PATHS = [
+    Path.home() / "Library/Application Support/Google/Chrome/Default/Network/Cookies",
+    Path.home() / "Library/Application Support/Google/Chrome/Default/Cookies",
+]
+
+
+def get_chrome_key() -> bytes:
+    """Retrieve Chrome's encryption key from macOS Keychain and derive the AES key."""
+    try:
+        result = subprocess.run(
+            ["security", "find-generic-password", "-w", "-s", "Chrome Safe Storage"],
+            capture_output=True, text=True, check=True
+        )
+        password = result.stdout.strip().encode()
+    except subprocess.CalledProcessError:
+        raise RuntimeError(
+            "Could not read 'Chrome Safe Storage' from Keychain.\n"
+            "Make sure Chrome is installed and has been opened at least once."
+        )
+
+    # Chrome derives a 16-byte AES key via PBKDF2-SHA1 with fixed salt + iterations
+    key = hashlib.pbkdf2_hmac("sha1", password, b"saltysalt", 1003, dklen=16)
+    return key
+
+
+def decrypt_cookie(encrypted: bytes, key: bytes) -> str:
+    """AES-CBC decrypt a Chrome cookie value (v10 prefix)."""
+    try:
+        from Crypto.Cipher import AES
+        # Chrome prepends b'v10' — strip it, IV is 16 spaces
+        payload = encrypted[3:]
+        iv = b" " * 16
+        cipher = AES.new(key, AES.MODE_CBC, iv)
+        decrypted = cipher.decrypt(payload)
+        # PKCS7 unpad
+        pad = decrypted[-1]
+        return decrypted[:-pad].decode("utf-8", errors="replace")
+    except Exception:
+        return ""
+
+
+def find_cookie_db() -> Path:
+    for p in COOKIE_PATHS:
+        if p.exists():
+            return p
+    raise FileNotFoundError(
+        "Chrome cookie database not found. Make sure Chrome is installed."
+    )
+
 
 def main():
+    print("Extracting LinkedIn cookies from Chrome...")
+
+    # Get AES key from Keychain
     try:
-        import browser_cookie3
-    except ImportError:
-        print("❌ Missing dependency. Run: venv/bin/pip install browser-cookie3")
+        key = get_chrome_key()
+        print("  ✓ Got Chrome encryption key from Keychain")
+    except RuntimeError as e:
+        print(f"  ❌ {e}")
         return
 
-    print("Reading LinkedIn cookies from Chrome...")
-    print("  (Chrome must be open with LinkedIn logged in)")
-    print()
-
+    # Locate cookie DB
     try:
-        # Reads cookies from Chrome's on-disk database (decrypts via macOS Keychain)
-        cj = browser_cookie3.chrome(domain_name=".linkedin.com")
-    except Exception as e:
-        print(f"❌ Could not read Chrome cookies: {e}")
-        print()
-        print("Make sure Chrome is running and you're logged into LinkedIn.")
+        db_path = find_cookie_db()
+        print(f"  ✓ Found cookie DB: {db_path}")
+    except FileNotFoundError as e:
+        print(f"  ❌ {e}")
         return
+
+    # Copy DB to temp (Chrome locks the file while running)
+    tmp = Path(tempfile.mktemp(suffix=".db"))
+    shutil.copy2(db_path, tmp)
 
     cookies = []
-    for c in cj:
-        cookies.append({
-            "name":     c.name,
-            "value":    c.value,
-            "domain":   c.domain,
-            "path":     c.path,
-            "expires":  c.expires if c.expires else -1,
-            "httpOnly": bool(c.has_nonstandard_attr("HttpOnly")),
-            "secure":   bool(c.secure),
-            "sameSite": "None",
-        })
+    try:
+        con = sqlite3.connect(str(tmp))
+        cur = con.execute(
+            "SELECT name, encrypted_value, host_key, path, expires_utc, is_secure, is_httponly "
+            "FROM cookies WHERE host_key LIKE '%linkedin.com'"
+        )
+        for name, enc_val, host, path, expires, secure, httponly in cur.fetchall():
+            if enc_val[:3] == b"v10":
+                value = decrypt_cookie(enc_val, key)
+            else:
+                value = enc_val.decode("utf-8", errors="replace")
+
+            if not value:
+                continue
+
+            cookies.append({
+                "name":     name,
+                "value":    value,
+                "domain":   host,
+                "path":     path,
+                "expires":  (expires / 1_000_000 - 11_644_473_600) if expires else -1,
+                "httpOnly": bool(httponly),
+                "secure":   bool(secure),
+                "sameSite": "None",
+            })
+        con.close()
+    except Exception as e:
+        print(f"  ❌ Failed to read cookie DB: {e}")
+        return
+    finally:
+        tmp.unlink(missing_ok=True)
 
     if not cookies:
-        print("❌ No LinkedIn cookies found in Chrome.")
-        print("   Make sure you're logged into linkedin.com in Chrome.")
+        print("  ❌ No LinkedIn cookies found.")
+        print("     Make sure you are logged into linkedin.com in Chrome.")
         return
 
-    # Playwright storage_state format
-    storage = {
-        "cookies": cookies,
-        "origins": [],
-    }
+    # Check for the critical session cookie
+    names = {c["name"] for c in cookies}
+    has_session = "li_at" in names or "JSESSIONID" in names
 
+    storage = {"cookies": cookies, "origins": []}
     SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
     with open(SESSION_FILE, "w") as f:
         json.dump(storage, f, indent=2)
 
-    li_at = next((c["name"] for c in cookies if c["name"] == "li_at"), None)
-    print(f"✅ Saved {len(cookies)} LinkedIn cookies to {SESSION_FILE}")
-    if li_at:
-        print("   Found li_at session token — authentication will work.")
+    print(f"\n✅ Saved {len(cookies)} LinkedIn cookies to {SESSION_FILE}")
+    if has_session:
+        print("   li_at / JSESSIONID present — session is valid.")
     else:
-        print("   ⚠ li_at token not found — you may not be fully logged in.")
-    print()
-    print("The scraper will now use this session automatically on every run.")
+        print("   ⚠ Session token not found — you may not be fully logged in to LinkedIn.")
+    print("   The scraper will use this session automatically on every run.")
 
 
 if __name__ == "__main__":
+    # pycryptodome needed for AES decrypt
+    try:
+        from Crypto.Cipher import AES  # noqa: F401
+    except ImportError:
+        import subprocess, sys
+        print("Installing pycryptodome...")
+        subprocess.run([sys.executable, "-m", "pip", "install", "pycryptodome", "-q"], check=True)
+
     main()
