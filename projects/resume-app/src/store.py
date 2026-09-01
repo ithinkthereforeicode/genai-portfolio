@@ -152,3 +152,45 @@ def remove_tracked_job(url: str) -> bool:
         return False
     _save_tracking_raw(new_raw)
     return True
+
+
+# ── Seen-URL deduplication ────────────────────────────────────────────────────
+
+def _seen_path() -> Path:
+    return _store_dir().parent / "seen_urls.json"
+
+
+def _extract_job_id(url: str) -> str:
+    """
+    Extract the stable LinkedIn job ID from a URL.
+    Strips tracking params so the same job matches across reposts.
+    e.g. /jobs/view/director-...-4403542938/?refId=... → "4403542938"
+    """
+    import re
+    m = re.search(r"-(\d{10,})", url)
+    return m.group(1) if m else url
+
+
+def get_seen_ids() -> set:
+    """Return the set of all job IDs ever shown to the user."""
+    p = _seen_path()
+    if not p.exists():
+        return set()
+    with open(p) as f:
+        return set(json.load(f))
+
+
+def mark_seen(urls: List[str]) -> None:
+    """Add job IDs extracted from urls to the seen set."""
+    existing = get_seen_ids()
+    new_ids = {_extract_job_id(u) for u in urls if u}
+    combined = list(existing | new_ids)
+    p = _seen_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "w") as f:
+        json.dump(combined, f)
+
+
+def is_seen(url: str) -> bool:
+    """Return True if this job URL has been shown in a prior run."""
+    return _extract_job_id(url) in get_seen_ids()

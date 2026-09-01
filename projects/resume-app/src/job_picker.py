@@ -5,13 +5,14 @@ Orchestrates: scraper -> filter -> RunResult (with kept + skipped).
 """
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, date, timezone, timedelta
 from typing import List
 
 from src.config import load_shared_criteria, load_track, build_linkedin_query
 from src.scraper import scrape_job_cards, fetch_descriptions
 from src.job_filter import filter_jobs, _title_excluded
 from src.models import JobResult, SkippedJob, RunResult
+from src.store import get_seen_ids, mark_seen, _extract_job_id
 from src.logger import logger
 
 TRACKS = ["generic-saas", "data-ai", "identity-security"]
@@ -52,14 +53,64 @@ async def _search_one_track(track_name: str, criteria: dict, run_id: str = ""):
     logger.log_event(f"Scraping track: {track_name} — query: \"{query[:80]}\" (last {max_days} days)")
     logger.log_debug(f"LinkedIn query (full): {query}")
 
-    # Phase 1 — scrape cards (one page, fast)
+    # Phase 1 — scrape cards (scrolls to load up to 60)
     cards = await scrape_job_cards(query, location, max_results=60, max_days=max_days, run_id=run_id)
     logger.log_event(f"Track {track_name}: {len(cards)} cards scraped from LinkedIn")
 
-    # Phase 2 — title filter before any description fetch
+    # Phase 2a — date gate: drop cards older than max_days
+    # LinkedIn's f_TPR filter uses repost dates, not original post dates.
+    # The posted_date on the card is the true original date — check it ourselves.
+    cutoff = date.today() - timedelta(days=max_days)
+    date_skipped: List[SkippedJob] = []
+    date_passing: List[dict] = []
+    for card in cards:
+        pd = card.get("posted_date", "")
+        try:
+            job_date = date.fromisoformat(pd[:10])  # handles "2026-08-25" and "2026-08-25T..."
+            if job_date < cutoff:
+                date_skipped.append(SkippedJob(
+                    title=card["title"], company=card.get("company", ""),
+                    url=card.get("url", ""),
+                    reason=f"Reposted old listing — original post date {pd[:10]} is older than {max_days}d cutoff",
+                    track=track_name,
+                ))
+                logger.log_debug(f"Date filter: {card['title']} @ {card.get('company')} posted {pd[:10]} — skipped")
+                continue
+        except Exception:
+            pass  # no date → allow through
+        date_passing.append(card)
+
+    if date_skipped:
+        logger.log_event(
+            f"Track {track_name}: {len(date_skipped)} reposted/old listings dropped by date filter"
+        )
+
+    # Phase 2b — seen-URL dedup: skip jobs already shown in prior runs
+    seen_ids = get_seen_ids()
+    seen_skipped: List[SkippedJob] = []
+    fresh: List[dict] = []
+    for card in date_passing:
+        job_id = _extract_job_id(card.get("url", ""))
+        if job_id in seen_ids:
+            seen_skipped.append(SkippedJob(
+                title=card["title"], company=card.get("company", ""),
+                url=card.get("url", ""),
+                reason="Already shown in a previous run",
+                track=track_name,
+            ))
+            logger.log_debug(f"Seen filter: {card['title']} @ {card.get('company')} — already seen")
+        else:
+            fresh.append(card)
+
+    if seen_skipped:
+        logger.log_event(
+            f"Track {track_name}: {len(seen_skipped)} already-seen jobs skipped"
+        )
+
+    # Phase 2c — title filter before any description fetch
     title_skipped: List[SkippedJob] = []
     passing: List[dict] = []
-    for card in cards:
+    for card in fresh:
         kw = _title_excluded(card.get("title", ""), domain_excludes)
         if kw:
             title_skipped.append(SkippedJob(
@@ -72,8 +123,9 @@ async def _search_one_track(track_name: str, criteria: dict, run_id: str = ""):
             passing.append(card)
 
     logger.log_event(
-        f"Track {track_name}: {len(passing)} passed title filter, "
-        f"{len(title_skipped)} dropped — fetching descriptions"
+        f"Track {track_name}: {len(passing)} passed all pre-filters "
+        f"(date:{len(date_skipped)} seen:{len(seen_skipped)} title:{len(title_skipped)} dropped) "
+        f"— fetching descriptions"
     )
 
     # Phase 3 — fetch descriptions only for passing jobs
@@ -82,10 +134,10 @@ async def _search_one_track(track_name: str, criteria: dict, run_id: str = ""):
     # Phase 4 — LLM filter + score
     result = await filter_jobs(passing, track_name)
 
-    # Merge title-skipped with LLM-skipped
+    # Merge all skip sources: date + seen + title + LLM
     combined = FilterResult(
         kept=result.kept,
-        skipped=title_skipped + result.skipped,
+        skipped=date_skipped + seen_skipped + title_skipped + result.skipped,
     )
     logger.log_event(
         f"Track {track_name}: {len(combined.kept)} kept, "
@@ -117,6 +169,9 @@ async def run_job_search(
         result = await _search_one_track(track_name, criteria, run_id=run_id)
         all_kept.extend(result.kept)
         all_skipped.extend(result.skipped)
+
+    # Mark all kept jobs as seen so they won't reappear in future runs
+    mark_seen([j.url for j in all_kept])
 
     completed_at = datetime.now(timezone.utc).isoformat()
     logger.log_event(f"Run complete — {len(all_kept)} jobs kept, {len(all_skipped)} filtered. run_id: {run_id}")
