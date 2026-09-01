@@ -278,16 +278,11 @@ async def scrape_job_cards(
     screenshot_dir = _screenshot_dir(run_id)
     logger.log_debug(f"LinkedIn URL: {search_url}")
 
-    session = _load_session()
-    if session:
-        logger.log_debug("Using saved LinkedIn session (authenticated)")
-    else:
-        logger.log_debug("No LinkedIn session found — running as anonymous (may be limited to ~25 results)")
+    logger.log_debug("Running as anonymous (avoids LinkedIn redirect loops from partial session)")
 
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(headless=True)
         ctx = await browser.new_context(
-            storage_state=session if session else None,
             user_agent=(
                 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -297,13 +292,6 @@ async def scrape_job_cards(
         page = await ctx.new_page()
 
         try:
-            # Warm up the session — visiting linkedin.com first lets LinkedIn set
-            # companion cookies (JSESSIONID etc.) which prevents redirect loops on
-            # subsequent authenticated requests.
-            if session:
-                await page.goto("https://www.linkedin.com", wait_until="domcontentloaded", timeout=15000)
-                await _random_delay(1.5, 2.5)
-
             await page.goto(search_url, wait_until="domcontentloaded", timeout=30000)
             await _random_delay(2.0, 4.0)
 
@@ -341,11 +329,9 @@ async def fetch_descriptions(
     """
     screenshot_dir = _screenshot_dir(run_id)
 
-    session = _load_session()
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(headless=True)
         ctx = await browser.new_context(
-            storage_state=session if session else None,
             user_agent=(
                 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
