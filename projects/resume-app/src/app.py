@@ -335,7 +335,12 @@ with tab_results:
             jobs = run.get("jobs", [])
             skipped = run.get("skipped", [])
 
-            col_kept, col_skipped = st.columns(2)
+            # Split skipped into TBD (no description fetched) vs truly filtered out
+            NO_DESC_SIGNAL = "No job description available"
+            tbd_jobs     = [s for s in skipped if NO_DESC_SIGNAL in s.get("reason", "")]
+            filtered_jobs = [s for s in skipped if NO_DESC_SIGNAL not in s.get("reason", "")]
+
+            col_kept, col_tbd, col_skipped = st.columns(3)
 
             with col_kept:
                 st.markdown(f"**✅ Kept ({len(jobs)}) — sorted by fit score**")
@@ -385,11 +390,22 @@ with tab_results:
                             st.session_state["switch_to_tracking"] = True
                             st.rerun()
 
+            with col_tbd:
+                st.markdown(f"**⏳ TBD — no description ({len(tbd_jobs)})**")
+                st.caption("LinkedIn blocked the fetch. Check manually or save a LinkedIn session.")
+                if not tbd_jobs:
+                    st.write("_None._")
+                for s in tbd_jobs:
+                    with st.expander(f"{s.get('title')} — {s.get('company')}"):
+                        st.caption("⚠️ Description could not be fetched — not scored yet")
+                        if s.get("url"):
+                            st.link_button("View on LinkedIn ↗", s["url"])
+
             with col_skipped:
-                st.markdown(f"**❌ Filtered out ({len(skipped)})**")
-                if not skipped:
+                st.markdown(f"**❌ Filtered out ({len(filtered_jobs)})**")
+                if not filtered_jobs:
                     st.write("_Nothing filtered._")
-                for s in skipped:
+                for s in filtered_jobs:
                     with st.expander(f"{s.get('title')} — {s.get('company')}"):
                         st.caption(s.get("reason", "No reason recorded"))
                         if s.get("url"):
