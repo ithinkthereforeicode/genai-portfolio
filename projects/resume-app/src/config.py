@@ -131,3 +131,19 @@ def save_llm_config(data: dict) -> None:
     path = _config_dir() / "llm.yaml"
     with open(path, "w") as f:
         yaml.safe_dump(data, f, default_flow_style=False, allow_unicode=True)
+
+
+def load_profile() -> dict:
+    """Load candidate profile from config/profile.yaml."""
+    path = _config_dir() / "profile.yaml"
+    if not path.exists():
+        return {"scoring_summary": "", "name": ""}
+    with open(path, "r") as f:
+        return yaml.safe_load(f) or {}
+
+
+def save_profile(data: dict) -> None:
+    """Write candidate profile back to profile.yaml."""
+    path = _config_dir() / "profile.yaml"
+    with open(path, "w") as f:
+        yaml.safe_dump(data, f, default_flow_style=False, allow_unicode=True)

@@ -29,9 +29,13 @@ def _run_path(run_id: str) -> Path:
 
 def _run_from_dict(data: dict) -> RunResult:
     """Deserialize a dict into a RunResult (with nested JobResult + SkippedJob lists)."""
+    import dataclasses
     from src.models import JobResult, RunResult, SkippedJob, TrackedJob
     jobs = [JobResult(**j) for j in data.pop("jobs", [])]
     skipped = [SkippedJob(**s) for s in data.pop("skipped", [])]
+    # Strip any extra keys not in RunResult (e.g. source_run added by rescore.py)
+    known = {f.name for f in dataclasses.fields(RunResult)}
+    data = {k: v for k, v in data.items() if k in known}
     return RunResult(**data, jobs=jobs, skipped=skipped)
 
 
@@ -72,6 +76,7 @@ def list_runs(track: Optional[str] = None, limit: int = 20) -> List[RunResult]:
 
     paths = sorted(store_dir.glob("*.json"), reverse=True)
     results = []
+    seen_run_ids: set = set()
     for path in paths:
         if len(results) >= limit:
             break
@@ -81,6 +86,10 @@ def list_runs(track: Optional[str] = None, limit: int = 20) -> List[RunResult]:
             run = _run_from_dict(data)
             if track and run.track != track:
                 continue
+            # Skip duplicate run_ids — the newest file (first seen) wins
+            if run.run_id in seen_run_ids:
+                continue
+            seen_run_ids.add(run.run_id)
             results.append(run)
         except Exception:
             continue  # skip corrupt files
@@ -154,7 +163,7 @@ def remove_tracked_job(url: str) -> bool:
     return True
 
 
-# ── Seen-URL deduplication ────────────────────────────────────────────────────
+# ── Seen-URL deduplication (discarded jobs only) ──────────────────────────────
 
 def _seen_path() -> Path:
     return _store_dir().parent / "seen_urls.json"
@@ -172,7 +181,7 @@ def _extract_job_id(url: str) -> str:
 
 
 def get_seen_ids() -> set:
-    """Return the set of all job IDs ever shown to the user."""
+    """Return the set of job IDs explicitly discarded by the user."""
     p = _seen_path()
     if not p.exists():
         return set()
@@ -192,8 +201,34 @@ def mark_seen(urls: List[str]) -> None:
 
 
 def is_seen(url: str) -> bool:
-    """Return True if this job URL has been shown in a prior run."""
+    """Return True if this job was explicitly discarded."""
     return _extract_job_id(url) in get_seen_ids()
+
+
+# ── Shown-URL tracking (previously displayed, not discarded) ──────────────────
+
+def _shown_path() -> Path:
+    return _store_dir().parent / "shown_urls.json"
+
+
+def get_shown_ids() -> set:
+    """Return the set of job IDs that appeared in a previous run's Kept list."""
+    p = _shown_path()
+    if not p.exists():
+        return set()
+    with open(p) as f:
+        return set(json.load(f))
+
+
+def mark_shown(urls: List[str]) -> None:
+    """Record job IDs as 'previously shown' so future runs can label them."""
+    existing = get_shown_ids()
+    new_ids = {_extract_job_id(u) for u in urls if u}
+    combined = list(existing | new_ids)
+    p = _shown_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "w") as f:
+        json.dump(combined, f)
 
 
 def discard_job(url: str) -> None:

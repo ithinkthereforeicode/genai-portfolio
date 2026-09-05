@@ -1,8 +1,4 @@
 enabled: true
-search_query: >-
-  ("VP Engineering" OR "Vice President, Engineering" OR "Senior Director of Engineering" OR "Director of Engineering")
-  AND ("data platform" OR "data engineering" OR "big data")
-  AND ("SaaS" OR "cloud")
 keywords:
   domain_exclude:
   - fintech
@@ -51,6 +47,9 @@ keywords:
   - ARR, churn, CAC
 min_score: 25
 name: Generic SaaS VP/Director
+search_query: ("VP Engineering" OR "Vice President, Engineering" OR "Senior Director
+  of Engineering" OR "Director of Engineering") AND ("data platform" OR "data engineering"
+  OR "big data") AND ("SaaS" OR "cloud")
 title_aliases:
 - VP Engineering
 - Vice President of Engineering

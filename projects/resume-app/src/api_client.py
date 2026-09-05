@@ -99,6 +99,23 @@ def get_logs(run_id: str = "latest") -> dict:
     return _get(f"/api/logs/{run_id}")
 
 
+def get_profile() -> dict:
+    """Fetch candidate profile (scoring_summary etc.)."""
+    try:
+        return _get("/api/config/profile")
+    except Exception:
+        return {"scoring_summary": "", "name": ""}
+
+
+def save_profile(data: dict) -> bool:
+    """Save candidate profile."""
+    try:
+        _post("/api/config/profile", data)
+        return True
+    except Exception:
+        return False
+
+
 def get_llm_config() -> dict:
     """Fetch LLM provider config."""
     return _get("/api/config/llm")
@@ -127,6 +144,14 @@ def add_tracked_job(job: dict) -> bool:
         return True
     except requests.HTTPError:
         return False
+
+
+def track_job_and_signal(job: dict) -> dict:
+    """Add a job to tracking and return full response including agent info."""
+    try:
+        return _post("/api/tracking", job)
+    except Exception:
+        return {"status": "error", "agent": {"ask": False, "question": ""}}
 
 
 def update_tracked_job(url: str, status: str = None, notes: str = None) -> bool:
@@ -163,6 +188,14 @@ def discard_job(url: str) -> bool:
         return False
 
 
+def discard_job_with_metadata(data: dict) -> dict:
+    """Discard a job passing full job metadata for preference learning. Returns agent response."""
+    try:
+        return _post("/api/discard", data)
+    except Exception:
+        return {"status": "discarded", "agent": {"ask": False, "question": ""}}
+
+
 def auto_discard_old(max_age_days: int = 7) -> int:
     """Trigger auto-discard of unactioned jobs from runs older than max_age_days."""
     try:
@@ -170,3 +203,67 @@ def auto_discard_old(max_age_days: int = 7) -> int:
         return result.get("discarded", 0)
     except Exception:
         return 0
+
+
+# ── Preference Agent ──────────────────────────────────────────────────────────
+
+def get_agent_state() -> dict:
+    """Return full agent state: signal counts, confidence, rules, suggestions."""
+    try:
+        return _get("/api/agent/state")
+    except Exception:
+        return {"signal_count": 0, "confidence": 0, "learned_rules": [],
+                "pending_suggestions": [], "ready_to_derive": False}
+
+
+def record_preference_signal(
+    url: str,
+    title: str,
+    company: str,
+    action: str,
+    rationale: str = "",
+    attributes: dict = None,
+) -> dict:
+    """Record a preference signal (with optional user-provided rationale)."""
+    try:
+        return _post("/api/agent/signal", {
+            "url": url, "title": title, "company": company,
+            "action": action, "rationale": rationale,
+            "attributes": attributes or {},
+        })
+    except Exception:
+        return {"status": "error"}
+
+
+def trigger_derive() -> dict:
+    """Manually trigger preference rule derivation."""
+    try:
+        return _post("/api/agent/derive")
+    except Exception:
+        return {"rules": [], "new_suggestions": 0}
+
+
+def get_agent_suggestions() -> list:
+    """Return pending suggestions."""
+    try:
+        return _get("/api/agent/suggestions")
+    except Exception:
+        return []
+
+
+def apply_agent_suggestion(suggestion_id: str) -> bool:
+    """Apply a suggestion. Returns True on success."""
+    try:
+        _post(f"/api/agent/suggestions/{suggestion_id}/apply")
+        return True
+    except Exception:
+        return False
+
+
+def dismiss_agent_suggestion(suggestion_id: str) -> bool:
+    """Dismiss a suggestion. Returns True on success."""
+    try:
+        _post(f"/api/agent/suggestions/{suggestion_id}/dismiss")
+        return True
+    except Exception:
+        return False

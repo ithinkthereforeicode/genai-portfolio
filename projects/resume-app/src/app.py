@@ -10,10 +10,10 @@ import streamlit as st
 import api_client
 
 # ── Session state defaults ────────────────────────────────────────────────────
-if "switch_to_tracking" not in st.session_state:
-    st.session_state["switch_to_tracking"] = False
 if "just_tracked_urls" not in st.session_state:
     st.session_state["just_tracked_urls"] = set()
+if "pending_rationale" not in st.session_state:
+    st.session_state["pending_rationale"] = None
 
 st.set_page_config(
     page_title="Resume App",
@@ -21,18 +21,31 @@ st.set_page_config(
     layout="wide",
 )
 
+# ── Global CSS: blinking connection badge ─────────────────────────────────────
+st.markdown("""
+<style>
+@keyframes blink-conn {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.2; }
+}
+.conn-badge {
+  display: inline-block;
+  background: #1a6b3a;
+  color: #6effa0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 2px 8px;
+  border-radius: 4px;
+  animation: blink-conn 1.4s ease-in-out infinite;
+  margin-left: 4px;
+  vertical-align: middle;
+}
+</style>
+""", unsafe_allow_html=True)
+
 st.title("📋 Resume App")
 
-# Auto-switch to Tracking tab when jobs are just tracked
-if st.session_state["switch_to_tracking"]:
-    st.session_state["switch_to_tracking"] = False
-    st.components.v1.html("""
-    <script>
-      // Tabs are 0-indexed: Configure=0, Run=1, Results=2, Tracking=3, Logs=4
-      const tabs = window.parent.document.querySelectorAll('[data-baseweb="tab"]');
-      if (tabs.length > 3) { tabs[3].click(); }
-    </script>
-    """, height=0)
 
 TRACKS = {
     "generic-saas": "Generic SaaS VP/Director",
@@ -122,6 +135,28 @@ with tab_configure:
             value=shared.get("company", {}).get("min_size", 50)
         )
 
+    st.subheader("🚫 Role Filters")
+    st.caption("Applied during LLM screening — filtered jobs appear in the Results tab with a reason.")
+    filter_col1, filter_col2 = st.columns(2)
+    with filter_col1:
+        exclude_ic_roles = st.checkbox(
+            "Exclude individual contributor roles",
+            value=shared.get("filters", {}).get("exclude_ic_roles", True),
+            help=(
+                "Skips roles that are hands-on IC positions (e.g. Software Engineer, "
+                "Data Scientist, ML Engineer) with no people management or leadership scope. "
+                "Keeps VP, Director, Head of, Manager, and equivalent leadership titles."
+            ),
+        )
+    with filter_col2:
+        exclude_no_desc = st.checkbox(
+            "Exclude jobs with no description",
+            value=shared.get("filters", {}).get("exclude_no_desc", True),
+            help="Jobs where the description could not be fetched are automatically skipped.",
+            disabled=True,
+        )
+        st.caption("Always on — cannot score without a description.")
+
     st.subheader("LLM Settings")
     try:
         llm_cfg = api_client.get_llm_config()
@@ -177,6 +212,28 @@ with tab_configure:
         ok = api_client.save_llm_config(updated_llm)
         st.success("LLM config saved!") if ok else st.error("Save failed.")
 
+    # ── Candidate Profile ──────────────────────────────────────────────────────
+    st.subheader("👤 Candidate Profile")
+    st.caption(
+        "This profile is sent to the LLM when computing the **Profile Match** score. "
+        "Keep it as a rich, dense summary of your background — 2-5 paragraphs is ideal."
+    )
+    try:
+        profile_cfg = api_client.get_profile()
+    except Exception:
+        profile_cfg = {"scoring_summary": "", "name": ""}
+
+    profile_name = st.text_input("Name", value=profile_cfg.get("name", ""))
+    profile_summary = st.text_area(
+        "Scoring summary (sent to LLM for profile-match scoring)",
+        value=profile_cfg.get("scoring_summary", ""),
+        height=300,
+    )
+    if st.button("💾 Save Profile"):
+        updated_profile = {**profile_cfg, "name": profile_name, "scoring_summary": profile_summary}
+        ok = api_client.save_profile(updated_profile)
+        st.success("Profile saved!") if ok else st.error("Save failed.")
+
     if st.button("💾 Save Config", type="primary"):
         def parse_lines(text):
             return [l.strip() for l in text.strip().splitlines() if l.strip()]
@@ -197,6 +254,10 @@ with tab_configure:
             "posting": {"max_days": int(max_days)},
             "company": {"min_size": int(min_size)},
             "keywords_file": "config/keywords.yaml",
+            "filters": {
+                "exclude_ic_roles": exclude_ic_roles,
+                "exclude_no_desc": True,
+            },
         }
         ok2 = api_client.save_shared_config(updated_shared)
         if ok1 and ok2:
@@ -304,6 +365,102 @@ with tab_run:
 with tab_results:
     st.header("Results")
 
+    # ── Rationale prompt (shown after track/discard if agent asks) ────────────
+    pending = st.session_state.get("pending_rationale")
+    if pending:
+        action_verb = "track" if pending.get("action") == "tracked" else "skip"
+        with st.info(
+            f"🤖 **{pending.get('question', f'Why did you {action_verb} this?')}**\n\n"
+            f"_{pending.get('title')} at {pending.get('company')}_"
+        ):
+            pass
+        col_r1, col_r2, col_r3 = st.columns([5, 1, 1])
+        with col_r1:
+            rationale_input = st.text_input(
+                "reason",
+                key="rationale_input",
+                placeholder="e.g. Company too small, wrong industry, great platform team...",
+                label_visibility="collapsed",
+            )
+        with col_r2:
+            if st.button("Send", key="rationale_submit", type="primary", use_container_width=True):
+                if rationale_input.strip():
+                    api_client.record_preference_signal(
+                        url=pending["url"],
+                        title=pending["title"],
+                        company=pending["company"],
+                        action=pending["action"],
+                        rationale=rationale_input.strip(),
+                        attributes=pending.get("attributes", {}),
+                    )
+                st.session_state["pending_rationale"] = None
+                st.rerun()
+        with col_r3:
+            if st.button("Skip", key="rationale_skip", use_container_width=True):
+                st.session_state["pending_rationale"] = None
+                st.rerun()
+        st.divider()
+
+    # ── Agent Insights ────────────────────────────────────────────────────────
+    try:
+        agent_state = api_client.get_agent_state()
+        signal_count = agent_state.get("signal_count", 0)
+        confidence = int(agent_state.get("confidence", 0) * 100)
+        rules = agent_state.get("learned_rules", [])
+        suggestions = agent_state.get("pending_suggestions", [])
+        derive_threshold = agent_state.get("derive_threshold", 5)
+
+        expander_label = (
+            f"🤖 Agent Insights — {signal_count} signals · {confidence}% confidence"
+            + (f" · {len(suggestions)} suggestion{'s' if len(suggestions)!=1 else ''}" if suggestions else "")
+        )
+        with st.expander(expander_label, expanded=bool(suggestions)):
+            col_ag1, col_ag2, col_ag3 = st.columns(3)
+            col_ag1.metric("Signals", signal_count)
+            col_ag2.metric("Confidence", f"{confidence}%")
+            col_ag3.metric("Rules", len(rules))
+
+            if rules:
+                st.markdown("**What I've learned about your preferences:**")
+                for rule in rules:
+                    st.write(f"• {rule}")
+            else:
+                remaining = max(0, derive_threshold - signal_count)
+                msg = (
+                    f"Track or discard {remaining} more job{'s' if remaining!=1 else ''} to begin preference learning."
+                    if remaining > 0
+                    else "Ready to derive rules — click the button below."
+                )
+                st.caption(msg)
+
+            if suggestions:
+                st.markdown("**Suggestions:**")
+                for sug in suggestions:
+                    scol1, scol2, scol3 = st.columns([6, 1, 1])
+                    with scol1:
+                        st.write(f"💡 **{sug['text']}**")
+                        st.caption(sug.get("evidence", ""))
+                    with scol2:
+                        if st.button("Apply", key=f"sug_apply_{sug['id']}", type="primary"):
+                            if api_client.apply_agent_suggestion(sug["id"]):
+                                st.success("Applied!")
+                                st.rerun()
+                    with scol3:
+                        if st.button("Dismiss", key=f"sug_dismiss_{sug['id']}"):
+                            api_client.dismiss_agent_suggestion(sug["id"])
+                            st.rerun()
+
+            if st.button("🔍 Derive rules now", key="derive_rules_btn"):
+                with st.spinner("Analysing your preferences..."):
+                    result = api_client.trigger_derive()
+                st.success(
+                    f"Derived {len(result.get('rules', []))} rules, "
+                    f"{result.get('new_suggestions', 0)} new suggestion(s)"
+                )
+                st.rerun()
+    except Exception:
+        pass  # agent unavailable — don't block the rest of the tab
+
     col_f1, col_f2 = st.columns(2)
     with col_f1:
         filter_track = st.selectbox(
@@ -323,6 +480,12 @@ with tab_results:
         runs = []
         st.warning("Could not load results — is the API running?")
 
+    # Load tracked URLs once — used to show Apply button state
+    try:
+        _tracked_urls = {j["url"] for j in api_client.get_tracked_jobs()}
+    except Exception:
+        _tracked_urls = set()
+
     if not runs:
         st.info("No results yet. Run a job search first.")
     else:
@@ -336,33 +499,76 @@ with tab_results:
             jobs = run.get("jobs", [])
             skipped = run.get("skipped", [])
 
-            # Split skipped into TBD (no description fetched) vs truly filtered out
-            NO_DESC_SIGNAL = "No job description available"
-            tbd_jobs     = [s for s in skipped if NO_DESC_SIGNAL in s.get("reason", "")]
-            filtered_jobs = [s for s in skipped if NO_DESC_SIGNAL not in s.get("reason", "")]
+            filtered_jobs = skipped
 
-            col_kept, col_tbd, col_skipped = st.columns(3)
+            col_kept, col_skipped = st.columns(2)
 
             with col_kept:
-                st.markdown(f"**✅ Kept ({len(jobs)}) — sorted by fit score**")
+                st.markdown(f"**✅ Kept ({len(jobs)}) — sorted by profile score**")
                 if not jobs:
                     st.write("_No matching jobs._")
 
                 for job in jobs:
-                    score = job.get("fit_score", 0)
-                    if score >= 75:
-                        badge = f"🟢 {score}/100"
-                    elif score >= 50:
-                        badge = f"🟡 {score}/100"
-                    else:
-                        badge = f"🔴 {score}/100"
+                    fit = job.get("fit_score", 0)
+                    prof = job.get("profile_score", 0)
+                    fit_badge = f"🟢 {fit}" if fit >= 75 else f"🟡 {fit}" if fit >= 50 else f"🔴 {fit}"
+                    prof_badge = (f"🟢 {prof}" if prof >= 75 else f"🟡 {prof}" if prof >= 50 else f"🔴 {prof}") if prof else ""
+                    score_line = f"🔑 {fit_badge}/100"
+                    if prof_badge:
+                        score_line += f"  👤 {prof_badge}/100"
 
-                    job_key = f"{run.get('run_id')}_{job.get('url', job.get('title'))}"
+                    job_key = f"{run.get('run_id')}_{job.get('track', '')}_{job.get('url', job.get('title'))}"
 
-                    with st.expander(f"{badge}  **{job.get('title')}** — {job.get('company')}", expanded=False):
-                        st.write(f"📍 {job.get('location')} · Posted: {job.get('posted_date')}")
-                        if job.get("score_rationale"):
-                            st.info(f"**Why this score:** {job['score_rationale']}")
+                    seen_tag = "  👀 _Seen before_" if job.get("previously_shown") else ""
+                    conn_tag = "  ⚡ _Connection_" if job.get("has_connection") else ""
+                    is_applied = job.get("url") in _tracked_urls
+
+                    # Industry + location priority badges
+                    _IND_ICONS = {1: "🛡️", 2: "🔐", 3: "📊", 4: "💻", 5: "🏭"}
+                    _LOC_ICONS = {1: "🌉", 2: "🌊", 3: "🇺🇸"}
+                    ind_p = job.get("industry_priority", 5)
+                    loc_p = job.get("location_priority", 3)
+                    ind_badge = f"{_IND_ICONS.get(ind_p,'🏭')} P{ind_p} {job.get('industry_label','Other')}"
+                    loc_badge = f"{_LOC_ICONS.get(loc_p,'🇺🇸')} P{loc_p} {job.get('location_label','US')}"
+
+                    with st.expander(
+                        f"{score_line}  **{job.get('title')}** — {job.get('company')}{conn_tag}{seen_tag}",
+                        expanded=False,
+                    ):
+                        # Priority badges row
+                        badge_line = f"`{ind_badge}`&nbsp;&nbsp;`{loc_badge}`"
+                        contacts = job.get("connection_contacts", [])
+                        if contacts:
+                            n = len(contacts)
+                            badge_line += f"&nbsp;&nbsp;`🤝 {n} connection{'s' if n>1 else ''}`"
+                        st.markdown(badge_line)
+                        if contacts:
+                            st.markdown(
+                                f'<span class="conn-badge">⚡ YOU HAVE A CONNECTION HERE</span>',
+                                unsafe_allow_html=True,
+                            )
+
+                        # Connection contacts list
+                        if contacts:
+                            with st.expander(f"🤝 Your connections at {job.get('company')} ({len(contacts)})", expanded=True):
+                                for c in contacts[:10]:
+                                    st.write(f"• {c}")
+                                if len(contacts) > 10:
+                                    st.caption(f"…and {len(contacts)-10} more")
+
+                        # Meta row: location · posted · company size
+                        meta_parts = [f"📍 {job.get('location', '—')}", f"Posted: {job.get('posted_date', '—')}"]
+                        if job.get("company_size"):
+                            meta_parts.append(f"🏢 {job['company_size']}")
+                        st.write("  ·  ".join(meta_parts))
+
+                        sc1, sc2 = st.columns(2)
+                        with sc1:
+                            if job.get("score_rationale"):
+                                st.info(f"🔑 **Keyword match:** {job['score_rationale']}")
+                        with sc2:
+                            if job.get("profile_rationale"):
+                                st.info(f"👤 **Profile match:** {job['profile_rationale']}")
                         if job.get("description"):
                             with st.expander("📄 Job Description", expanded=False):
                                 st.write(job["description"])
@@ -371,35 +577,92 @@ with tab_results:
 
                         col_apply, col_discard = st.columns(2)
                         with col_apply:
-                            if st.button("✅ Apply", key=f"apply_{job_key}", use_container_width=True):
-                                ok = api_client.add_tracked_job({**job, "run_id": run.get("run_id"), "status": "to_apply"})
-                                if ok:
-                                    st.session_state["just_tracked_urls"].add(job["url"])
-                                    st.session_state["switch_to_tracking"] = True
-                                    st.rerun()
+                            if is_applied:
+                                st.button("✅ Applied", key=f"apply_{job_key}", disabled=True, use_container_width=True)
+                            else:
+                                if st.button("✅ Apply", key=f"apply_{job_key}", use_container_width=True):
+                                    resp = api_client.track_job_and_signal({
+                                        **job,
+                                        "run_id": run.get("run_id"),
+                                        "status": "to_apply",
+                                    })
+                                    if resp.get("status") in ("added", "ok") or resp.get("status") is None:
+                                        agent_info = resp.get("agent", {})
+                                        if agent_info.get("ask"):
+                                            st.session_state["pending_rationale"] = {
+                                                "url": job.get("url", ""),
+                                                "title": job.get("title", ""),
+                                                "company": job.get("company", ""),
+                                                "action": "tracked",
+                                                "question": agent_info.get("question", ""),
+                                                "attributes": {
+                                                    "fit_score": job.get("fit_score", 0),
+                                                    "profile_score": job.get("profile_score", 0),
+                                                    "industry_label": job.get("industry_label", ""),
+                                                    "location_label": job.get("location_label", ""),
+                                                    "company_size": job.get("company_size", ""),
+                                                    "has_connection": job.get("has_connection", False),
+                                                    "track": job.get("track", ""),
+                                                },
+                                            }
+                                        st.rerun()
                         with col_discard:
                             if st.button("🗑 Discard", key=f"discard_{job_key}", use_container_width=True):
-                                api_client.discard_job(job.get("url", ""))
+                                resp = api_client.discard_job_with_metadata({
+                                    "url": job.get("url", ""),
+                                    "title": job.get("title", ""),
+                                    "company": job.get("company", ""),
+                                    "fit_score": job.get("fit_score", 0),
+                                    "profile_score": job.get("profile_score", 0),
+                                    "industry_label": job.get("industry_label", ""),
+                                    "location_label": job.get("location_label", ""),
+                                    "company_size": job.get("company_size", ""),
+                                    "has_connection": job.get("has_connection", False),
+                                    "track": job.get("track", ""),
+                                })
+                                agent_info = resp.get("agent", {})
+                                if agent_info.get("ask"):
+                                    st.session_state["pending_rationale"] = {
+                                        "url": job.get("url", ""),
+                                        "title": job.get("title", ""),
+                                        "company": job.get("company", ""),
+                                        "action": "discarded",
+                                        "question": agent_info.get("question", ""),
+                                        "attributes": {
+                                            "fit_score": job.get("fit_score", 0),
+                                            "profile_score": job.get("profile_score", 0),
+                                            "industry_label": job.get("industry_label", ""),
+                                            "location_label": job.get("location_label", ""),
+                                            "company_size": job.get("company_size", ""),
+                                            "has_connection": job.get("has_connection", False),
+                                            "track": job.get("track", ""),
+                                        },
+                                    }
                                 st.rerun()
-
-            with col_tbd:
-                st.markdown(f"**⏳ TBD — no description ({len(tbd_jobs)})**")
-                st.caption("LinkedIn blocked the fetch. Check manually or save a LinkedIn session.")
-                if not tbd_jobs:
-                    st.write("_None._")
-                for s in tbd_jobs:
-                    with st.expander(f"{s.get('title')} — {s.get('company')}"):
-                        st.caption("⚠️ Description could not be fetched — not scored yet")
-                        if s.get("url"):
-                            st.link_button("View on LinkedIn ↗", s["url"])
 
             with col_skipped:
                 st.markdown(f"**❌ Filtered out ({len(filtered_jobs)})**")
                 if not filtered_jobs:
                     st.write("_Nothing filtered._")
                 for s in filtered_jobs:
-                    with st.expander(f"{s.get('title')} — {s.get('company')}"):
-                        st.caption(s.get("reason", "No reason recorded"))
+                    reason = s.get("reason", "No reason recorded")
+                    reason_lo = reason.lower()
+                    if "ic role" in reason_lo or "individual contributor" in reason_lo:
+                        badge = "👤 IC role"
+                    elif "citizenship" in reason_lo or "clearance" in reason_lo or "authorized" in reason_lo:
+                        badge = "🛡️ Citizenship / clearance"
+                    elif "domain" in reason_lo or "experience" in reason_lo:
+                        badge = "🏭 Domain expertise"
+                    elif "fit score" in reason_lo or "score too low" in reason_lo:
+                        badge = "📉 Low fit score"
+                    elif "no job description" in reason_lo or "blocked" in reason_lo:
+                        badge = "🔒 No description"
+                    elif "title contains" in reason_lo:
+                        badge = "🏷️ Title filter"
+                    else:
+                        badge = "🚫 Filtered"
+                    with st.expander(f"`{badge}` {s.get('title')} — {s.get('company')}"):
+                        st.caption(reason)
                         if s.get("url"):
                             st.link_button("View on LinkedIn", s["url"])
 
@@ -416,7 +679,7 @@ with tab_tracking:
     col_th1, col_th2 = st.columns([3, 1])
     with col_th2:
         st.write("")
-        st.button("🔄 Refresh")
+        st.button("🔄 Refresh", key="refresh_tracking")
 
     try:
         tracked = api_client.get_tracked_jobs()
@@ -456,21 +719,37 @@ with tab_tracking:
         st.divider()
 
         def _render_job_card(job, expanded=False):
-            score = job.get("fit_score", 0)
-            badge = f"🟢 {score}" if score >= 75 else f"🟡 {score}" if score >= 50 else f"🔴 {score}"
+            fit = job.get("fit_score", 0)
+            prof = job.get("profile_score", 0)
+            fit_b = f"🟢 {fit}" if fit >= 75 else f"🟡 {fit}" if fit >= 50 else f"🔴 {fit}"
+            prof_b = (f"🟢 {prof}" if prof >= 75 else f"🟡 {prof}" if prof >= 50 else f"🔴 {prof}") if prof else ""
+            score_tag = f"🔑 {fit_b}/100" + (f"  👤 {prof_b}/100" if prof_b else "")
+            conn_tag = "  🤝" if job.get("has_connection") else ""
             current_status = job.get("status", "to_apply")
 
             with st.expander(
-                f"**{job.get('title')}** — {job.get('company')}  ·  {badge}/100",
+                f"**{job.get('title')}** — {job.get('company')}  ·  {score_tag}{conn_tag}",
                 expanded=expanded,
             ):
                 col_a, col_b = st.columns([2, 3])
                 with col_a:
                     st.write(f"📍 {job.get('location', '—')}")
+                    if job.get("company_size"):
+                        st.write(f"🏢 {job['company_size']}")
                     st.write(f"🏷 Track: {TRACKS.get(job.get('track', ''), job.get('track', ''))}")
                     st.write(f"📅 Added: {job.get('added_at', '')[:10]}")
+                    # Connections
+                    t_contacts = job.get("connection_contacts", [])
+                    if t_contacts:
+                        st.markdown(f"**🤝 Your connections ({len(t_contacts)}):**")
+                        for c in t_contacts[:5]:
+                            st.write(f"• {c}")
+                        if len(t_contacts) > 5:
+                            st.caption(f"…and {len(t_contacts)-5} more")
                     if job.get("score_rationale"):
-                        st.info(f"**Score rationale:** {job['score_rationale']}")
+                        st.info(f"🔑 **Keyword:** {job['score_rationale']}")
+                    if job.get("profile_rationale"):
+                        st.info(f"👤 **Profile:** {job['profile_rationale']}")
                     if job.get("description"):
                         with st.expander("📄 Job Description", expanded=False):
                             st.write(job["description"])

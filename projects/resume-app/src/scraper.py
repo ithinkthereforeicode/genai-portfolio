@@ -128,14 +128,19 @@ async def _parse_job_card(card) -> Optional[dict]:
         return None
 
 
-async def _extract_description_from_page(page: Page) -> str:
+async def _extract_page_details(page: Page) -> dict:
     """
-    Try every known selector, then fall back to JSON-LD schema embedded in the page.
-    LinkedIn always embeds a jobPosting schema even on throttled pages.
+    Extract description and company_size from a LinkedIn job detail page.
+    Returns {"description": str, "company_size": str}.
+    Falls back to JSON-LD schema which LinkedIn embeds even on throttled pages.
     """
     import json as _json
+    import re
 
-    # 1. Standard CSS selectors (authenticated session)
+    description = ""
+    company_size = ""
+
+    # ── Description ───────────────────────────────────────────────────────────
     for selector in [
         ".show-more-less-html__markup",
         ".jobs-description-content__text",
@@ -147,31 +152,68 @@ async def _extract_description_from_page(page: Page) -> str:
         if el:
             text = (await el.inner_text()).strip()
             if len(text) > 50:
-                return text
+                description = text
+                break
 
-    # 2. JSON-LD schema — present even on partially blocked pages
+    # ── Company size (CSS) ────────────────────────────────────────────────────
+    # LinkedIn shows "1,001–5,000 employees" in the job insights section
+    if not company_size:
+        try:
+            company_size = await page.evaluate(r"""
+                () => {
+                    const pattern = /[\d,]+[\s–\-]+[\d,]+\s+employees|[\d,]+\+?\s+employees/i;
+                    const walker = document.createTreeWalker(
+                        document.body, NodeFilter.SHOW_TEXT, null, false
+                    );
+                    let node;
+                    while ((node = walker.nextNode())) {
+                        const t = node.textContent.trim();
+                        if (pattern.test(t) && t.length < 60) return t;
+                    }
+                    return '';
+                }
+            """) or ""
+        except Exception:
+            pass
+
+    # ── JSON-LD fallback (description + company size) ─────────────────────────
     try:
         scripts = await page.query_selector_all('script[type="application/ld+json"]')
         for script in scripts:
             raw = await script.inner_text()
             data = _json.loads(raw)
-            desc = data.get("description", "")
-            if len(desc) > 50:
-                # Strip HTML tags from the schema description
-                import re
-                clean = re.sub(r"<[^>]+>", " ", desc)
-                clean = re.sub(r"\s+", " ", clean).strip()
-                if len(clean) > 50:
-                    return clean
+
+            # Description from JSON-LD
+            if not description:
+                desc = data.get("description", "")
+                if len(desc) > 50:
+                    clean = re.sub(r"<[^>]+>", " ", desc)
+                    clean = re.sub(r"\s+", " ", clean).strip()
+                    if len(clean) > 50:
+                        description = clean
+
+            # Company size from JSON-LD hiringOrganization
+            if not company_size:
+                org = data.get("hiringOrganization", {})
+                emp = org.get("numberOfEmployees", {})
+                if isinstance(emp, dict):
+                    mn = emp.get("minValue")
+                    mx = emp.get("maxValue")
+                    if mn and mx:
+                        company_size = f"{mn:,}–{mx:,} employees"
+                    elif mn:
+                        company_size = f"{mn:,}+ employees"
+                elif isinstance(emp, (int, float)) and emp > 0:
+                    company_size = f"{int(emp):,} employees"
     except Exception:
         pass
 
-    return ""
+    return {"description": description, "company_size": company_size.strip()}
 
 
-async def _fetch_one_description(page: Page, url: str) -> str:
+async def _fetch_job_details(page: Page, url: str) -> dict:
     """
-    Navigate to a job page and return the description text.
+    Navigate to a job page and return {"description": str, "company_size": str}.
     Retries once with a longer delay on login wall or empty result.
     """
     for attempt in range(2):
@@ -184,25 +226,25 @@ async def _fetch_one_description(page: Page, url: str) -> str:
             if "Sign in" in body and len(body) < 3000:
                 logger.log_debug(f"LinkedIn login wall (attempt {attempt+1}): {url}")
                 if attempt == 0:
-                    await _random_delay(4.0, 7.0)  # back off before retry
+                    await _random_delay(4.0, 7.0)
                     continue
                 break
 
-            text = await _extract_description_from_page(page)
-            if text:
-                return text
+            details = await _extract_page_details(page)
+            if details["description"]:
+                return details
 
             if attempt == 0:
                 logger.log_debug(f"No description found (attempt 1), retrying: {url}")
                 await _random_delay(3.0, 5.0)
 
         except Exception as e:
-            logger.log_debug(f"Description fetch error (attempt {attempt+1}) {url}: {e}")
+            logger.log_debug(f"Job detail fetch error (attempt {attempt+1}) {url}: {e}")
             if attempt == 0:
                 await _random_delay(3.0, 5.0)
 
-    logger.log_debug(f"Description unavailable after retries: {url}")
-    return ""
+    logger.log_debug(f"Job details unavailable after retries: {url}")
+    return {"description": "", "company_size": ""}
 
 
 async def _scroll_to_load_cards(page, max_results: int, screenshot_dir) -> list:
@@ -317,46 +359,98 @@ async def scrape_job_cards(
     return results
 
 
+_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/120.0.0.0 Safari/537.36"
+)
+
+
 async def fetch_descriptions(
     jobs: List[dict],
     run_id: str = "",
-    max_concurrent: int = 1,
+    max_concurrent: int = 3,
 ) -> List[dict]:
     """
     Phase 2 — Fetch full job descriptions for a filtered list of jobs.
-    Visits each job URL individually. Mutates and returns the list.
+    Mutates and returns the list.
+
+    Optimisations:
+      1. Cache hit  — skip Playwright entirely if description was fetched recently (7-day TTL).
+      2. Parallel   — up to max_concurrent pages open simultaneously (default 3).
+                      Each gets its own browser context to avoid session bleed.
+
     Only call this AFTER title filtering — minimises LinkedIn page loads.
     """
+    from src.desc_cache import get_cached, save_to_cache
+
     screenshot_dir = _screenshot_dir(run_id)
+
+    # ── Phase 2a: serve cache hits immediately ────────────────────────────────
+    to_fetch: List[dict] = []
+    cache_hits = 0
+    for job in jobs:
+        url = job.get("url", "")
+        if not url:
+            continue
+        cached = get_cached(url)
+        if cached:
+            job["description"] = cached["description"]
+            job["company_size"] = cached.get("company_size", "")
+            cache_hits += 1
+        else:
+            to_fetch.append(job)
+
+    if cache_hits:
+        logger.log_debug(f"Cache hits: {cache_hits}/{len(jobs)} jobs served from cache — {len(to_fetch)} to fetch")
+
+    if not to_fetch:
+        logger.log_debug("All descriptions served from cache — no Playwright needed")
+        return jobs
+
+    # ── Phase 2b: parallel fetch for remaining jobs ───────────────────────────
+    sem = asyncio.Semaphore(max_concurrent)
+    first_screenshot_done = False
+
+    async def _fetch_one(job: dict, idx: int, browser) -> None:
+        nonlocal first_screenshot_done
+        async with sem:
+            url = job.get("url", "")
+            logger.log_debug(f"Fetching ({idx}/{len(to_fetch)}): {job['title']} @ {job['company']}")
+            ctx = await browser.new_context(user_agent=_UA)
+            page = await ctx.new_page()
+            try:
+                details = await _fetch_job_details(page, url)
+                job["description"] = details["description"]
+                job["company_size"] = details["company_size"]
+
+                if details["description"]:
+                    await save_to_cache(url, details)
+
+                if screenshot_dir and not first_screenshot_done:
+                    first_screenshot_done = True
+                    await page.screenshot(path=str(screenshot_dir / "02-first-job-detail.png"))
+            except Exception as e:
+                logger.log_debug(f"Fetch error for {url}: {e}")
+            finally:
+                await page.close()
+                await ctx.close()
 
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(headless=True)
-        ctx = await browser.new_context(
-            user_agent=(
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/120.0.0.0 Safari/537.36"
-            ),
-        )
-        page = await ctx.new_page()
-
         try:
-            for i, job in enumerate(jobs):
-                if not job.get("url"):
-                    continue
-                logger.log_debug(f"Fetching description ({i+1}/{len(jobs)}): {job['title']} @ {job['company']}")
-                job["description"] = await _fetch_one_description(page, job["url"])
-
-                if screenshot_dir and i == 0:
-                    await page.screenshot(path=str(screenshot_dir / "02-first-job-detail.png"))
-
+            tasks = [_fetch_one(job, i + 1, browser) for i, job in enumerate(to_fetch)]
+            await asyncio.gather(*tasks)
         except Exception as e:
             logger.log_debug(f"Description batch error: {e}")
         finally:
             await browser.close()
 
     fetched = sum(1 for j in jobs if j.get("description"))
-    logger.log_debug(f"Descriptions fetched: {fetched}/{len(jobs)}")
+    logger.log_debug(
+        f"Descriptions done: {fetched}/{len(jobs)} "
+        f"({cache_hits} from cache, {fetched - cache_hits} freshly fetched)"
+    )
     return jobs
 
 

@@ -12,7 +12,7 @@ from src.config import load_shared_criteria, load_track, build_linkedin_query
 from src.scraper import scrape_job_cards, fetch_descriptions
 from src.job_filter import filter_jobs, _title_excluded
 from src.models import JobResult, SkippedJob, RunResult
-from src.store import get_seen_ids, mark_seen, _extract_job_id
+from src.store import get_seen_ids, get_shown_ids, mark_shown, _extract_job_id
 from src.logger import logger
 
 TRACKS = ["generic-saas", "data-ai", "identity-security"]
@@ -85,26 +85,34 @@ async def _search_one_track(track_name: str, criteria: dict, run_id: str = ""):
             f"Track {track_name}: {len(date_skipped)} reposted/old listings dropped by date filter"
         )
 
-    # Phase 2b — seen-URL dedup: skip jobs already shown in prior runs
+    # Phase 2b — filter explicitly discarded jobs; flag previously-shown ones
+    # seen_ids  = explicitly discarded by user → skip entirely
+    # shown_ids = appeared in a previous run but not discarded → keep, label it
     seen_ids = get_seen_ids()
+    shown_ids = get_shown_ids()
     seen_skipped: List[SkippedJob] = []
     fresh: List[dict] = []
     for card in date_passing:
         job_id = _extract_job_id(card.get("url", ""))
         if job_id in seen_ids:
+            # Explicitly discarded — drop completely
             seen_skipped.append(SkippedJob(
                 title=card["title"], company=card.get("company", ""),
                 url=card.get("url", ""),
-                reason="Already shown in a previous run",
+                reason="Discarded by user",
                 track=track_name,
             ))
-            logger.log_debug(f"Seen filter: {card['title']} @ {card.get('company')} — already seen")
+            logger.log_debug(f"Discard filter: {card['title']} @ {card.get('company')} — was discarded")
         else:
+            # Not discarded — pass through; flag if it was shown before
+            if job_id in shown_ids:
+                card["previously_shown"] = True
+                logger.log_debug(f"Previously shown: {card['title']} @ {card.get('company')}")
             fresh.append(card)
 
     if seen_skipped:
         logger.log_event(
-            f"Track {track_name}: {len(seen_skipped)} already-seen jobs skipped"
+            f"Track {track_name}: {len(seen_skipped)} previously-discarded jobs filtered out"
         )
 
     # Phase 2c — title filter before any description fetch
@@ -122,10 +130,11 @@ async def _search_one_track(track_name: str, criteria: dict, run_id: str = ""):
         else:
             passing.append(card)
 
+    prev_shown_count = sum(1 for c in fresh if c.get("previously_shown"))
     logger.log_event(
         f"Track {track_name}: {len(passing)} passed all pre-filters "
-        f"(date:{len(date_skipped)} seen:{len(seen_skipped)} title:{len(title_skipped)} dropped) "
-        f"— fetching descriptions"
+        f"(date:{len(date_skipped)} discarded:{len(seen_skipped)} title:{len(title_skipped)} dropped, "
+        f"{prev_shown_count} previously shown) — fetching descriptions"
     )
 
     # Phase 3 — fetch descriptions only for passing jobs
@@ -170,8 +179,9 @@ async def run_job_search(
         all_kept.extend(result.kept)
         all_skipped.extend(result.skipped)
 
-    # Mark all kept jobs as seen so they won't reappear in future runs
-    mark_seen([j.url for j in all_kept])
+    # Mark all kept jobs as "shown" (not discarded) so future runs can label them.
+    # seen_urls.json is ONLY written by discard_job() / auto_discard_old_results().
+    mark_shown([j.url for j in all_kept])
 
     completed_at = datetime.now(timezone.utc).isoformat()
     logger.log_event(f"Run complete — {len(all_kept)} jobs kept, {len(all_skipped)} filtered. run_id: {run_id}")

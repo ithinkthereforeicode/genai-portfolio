@@ -1,5 +1,8 @@
 company:
   min_size: 50
+filters:
+  exclude_ic_roles: true
+  exclude_no_desc: true
 keywords_file: config/keywords.yaml
 location:
   country: US

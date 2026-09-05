@@ -2,155 +2,459 @@
 
 ## Overview
 
-`resume-app` is a daily job search agent: it scrapes LinkedIn, filters jobs with an LLM, and tracks your application pipeline. It runs locally — FastAPI backend, Streamlit frontend.
+`resume-app` is a daily job search agent: it scrapes LinkedIn, filters and scores jobs with an LLM, and tracks your application pipeline. It runs locally — FastAPI backend, Streamlit frontend.
 
 ---
 
 ## Component map
 
 ```
-┌─────────────────────────────────────┐
-│  Streamlit UI  (src/app.py)         │
-│  5 tabs:                            │
-│   1. Configure  — edit tracks/LLM  │
-│   2. Run        — trigger search   │
-│   3. Results    — kept/TBD/filtered │
-│   4. Tracking   — application CRM  │
-│   5. Logs       — run debug output │
-└──────────────┬──────────────────────┘
-               │ HTTP (api_client.py)
-┌──────────────▼──────────────────────┐
-│  FastAPI  (src/api.py)              │
-│  /api/run   /api/results            │
-│  /api/config  /api/tracking         │
-│  /api/logs  /api/schedule           │
-└──────────────┬──────────────────────┘
-               │
-┌──────────────▼──────────────────────┐
-│  job_picker.py  (pipeline)          │
-│  For each track:                    │
-│   1. scrape_job_cards()             │
-│   2. Date gate + Seen dedup         │
-│   3. Title filter                   │
-│   4. fetch_descriptions()           │
-│   5. should_skip_job()  (LLM)       │
-│   6. _score_job()        (LLM)      │
-│   7. min_score gate                 │
-└──────┬───────────────────┬──────────┘
-       │                   │
-┌──────▼──────┐   ┌────────▼────────┐
-│ scraper.py  │   │ job_filter.py   │
-│ Playwright  │   │ llm_client.py   │
-│ Chromium    │   │ Anthropic/OR/   │
-│ (headless)  │   │ LMStudio        │
-└─────────────┘   └─────────────────┘
-       │
-┌──────▼──────────────────────────────┐
-│  store.py  (JSON file persistence)  │
-│  data/runs/*.json                   │
-│  data/tracked_jobs.json             │
-│  data/seen_urls.json                │
-└─────────────────────────────────────┘
+┌──────────────────────────────────────────────┐
+│  Streamlit UI  (src/app.py)                  │
+│  Tabs: Configure · Run · Results · Tracking  │
+│         Logs                                 │
+└──────────────────┬───────────────────────────┘
+                   │ HTTP  (src/api_client.py)
+┌──────────────────▼───────────────────────────┐
+│  FastAPI  (src/api.py)                       │
+│  Thin routes — delegates all logic down      │
+└──────────────────┬───────────────────────────┘
+                   │
+┌──────────────────▼───────────────────────────┐
+│  job_picker.py  (pipeline orchestrator)      │
+│   1. scrape_job_cards()  — Playwright scroll │
+│   2. Date gate           — card date check   │
+│   3. Seen-URL dedup      — job ID set        │
+│   4. Title filter        — rule-based, fast  │
+│   5. fetch_descriptions()— retry + JSON-LD   │
+│   6. should_skip_job()   — LLM (Call 1)      │
+│   7. _score_job()        — LLM (Call 2)      │
+│   8. _score_profile_match()— LLM (Call 3)    │
+│   9. min_score gate      — drop if too low   │
+└──────┬────────────────────┬──────────────────┘
+       │                    │
+┌──────▼──────┐   ┌─────────▼────────────────────┐
+│ scraper.py  │   │ job_filter.py                │
+│ Playwright  │   │ llm_client.py                │
+│ Chromium    │   │ Anthropic / OpenRouter /     │
+│ anonymous   │   │ LM Studio                    │
+└─────────────┘   └──────────────────────────────┘
+                   │
+┌──────────────────▼───────────────────────────┐
+│  store.py  (JSON file persistence)           │
+│  data/runs/*.json         — RunResult        │
+│  data/tracked_jobs.json   — pipeline state   │
+│  data/seen_urls.json      — dedup set        │
+│  data/shown_urls.json     — shown this run   │
+│  data/logs/*.json         — run logs         │
+│  data/screenshots/<run_id>/ — PNGs           │
+└──────────────────────────────────────────────┘
 ```
 
 ---
 
-## Scraper design (two-phase)
+## Scraper design (two-phase, anonymous)
 
-**Why two-phase?** LinkedIn throttles page loads. By separating card scraping from description fetching we can title-filter first and only visit job detail pages for jobs that pass — reducing page loads by ~60%.
+**Why two-phase?** LinkedIn throttles page loads. By separating card scraping from description fetching we title-filter first and only visit job detail pages for jobs that pass — reducing page loads by ~60%.
 
 ```
 Phase 1 — scrape_job_cards()
   Single search page load
-  Scroll to trigger lazy-load (up to 60 cards)
+  _scroll_to_load_cards(): scroll up to 12x, wait 2–3.5s each
+  Target: 60 cards. Actual: 40–60 depending on throttling.
   Extract: title, company, location, posted_date, url
-  → No descriptions yet
+  URL built with quote_plus() for boolean operators
 
-Phase 2 — fetch_descriptions()
-  Only for jobs that passed title filter
-  Navigate to each job URL
-  Try CSS selectors → fall back to JSON-LD schema
-  JSON-LD is embedded by LinkedIn even on throttled pages
+Phase 2 — fetch_descriptions()  (title-passing jobs only)
+  Attempt 1: navigate, wait 2.5–4.5s, try CSS selectors
+  If sign-in wall: wait 4–7s
+  Attempt 2: navigate again, wait 4.5–6.5s, try CSS selectors
+  Fallback (both attempts): parse <script type="application/ld+json">
+    → LinkedIn embeds job data in JSON-LD even on throttled pages
+  If still empty: return "" → job goes to Skipped bucket
 ```
 
-**Anonymous scraping** (no session cookie) — works for both phases. LinkedIn caps anonymous results at ~25 cards per page load but that's sufficient for daily runs. Authenticated scraping attempted but `li_at` alone (without companion cookies) causes redirect loops.
+**Anonymous scraping** — no session cookie. `li_at` alone causes `ERR_TOO_MANY_REDIRECTS` without companion cookies. Anonymous is stable and sufficient for daily runs.
 
 ---
 
-## LLM filtering (two calls per job)
+## Pipeline: dedup and filtering
+
+```
+Phase 1: scrape_job_cards()
+  → raw cards (title, company, url, posted_date)
+
+Phase 2a: Date gate
+  cutoff = today - max_days (default 14)
+  card.posted_date < cutoff → SkippedJob("Reposted old listing")
+
+Phase 2b: Seen-URL dedup
+  Extract 10-digit job ID from URL
+  If ID in data/seen_urls.json → SkippedJob("Already shown")
+  Only KEPT jobs are marked seen — filtered jobs can resurface if criteria change
+
+Phase 2c: Title filter (rule-based, no LLM)
+  If any domain_exclude keyword in job title → SkippedJob
+
+Phase 3: fetch_descriptions() (only for passing jobs)
+
+Phase 4: LLM filtering (per job, async, max_concurrent=3)
+  Call 1 — should_skip_job():
+    citizenship / clearance hard-req check
+    domain expertise hard-req check
+    IC role check (if exclude_ic_roles: true in job_criteria.yaml)
+    → {skip: bool, reason: str}
+
+  Call 2 — _score_job():
+    keyword fit vs. track preferred[] list
+    → {score: 0-100, rationale: str}
+    If score < min_score (default 25) → SkippedJob
+
+  Call 3 — _score_profile_match():
+    profile fit vs. config/profile.yaml scoring_summary
+    → {score: 0-100, rationale: str}
+    Skipped if no scoring_summary; profile_score: 0 means not scored
+
+Phase 5: Sort and return
+  Sort: location_priority → profile_score (or fit_score) → has_connection
+  Save: data/runs/<run_id>.json
+```
+
+---
+
+## LLM calls (three per kept job)
 
 **Call 1 — `should_skip_job()`**
-- Hard-requirement check only
-- Skips: citizenship/clearance requirements, 3+ years specific domain hard-req, domain expertise in excluded industries
-- Returns `{skip: bool, reason: str}`
+Hard-requirement check only. Returns `{skip: bool, reason: str}`.
+Skips on: citizenship/clearance requirements, 3+ years specific domain hard-req,
+excluded domain expertise, IC role (if flag enabled).
 
 **Call 2 — `_score_job()`**
-- Returns `{score: 0-100, rationale: str}`
-- Score based on alignment with `preferred` keywords in track YAML
-- Jobs below `min_score` (default 25) are auto-dropped
+Keyword fit. Returns `{score: 0-100, rationale: str}`.
+Score based on alignment with `preferred` keywords in the track YAML.
+Jobs below `min_score` (default 25) are auto-dropped before Call 3.
 
-**Provider config** (`config/llm_config.yaml`):
-- `anthropic` — Claude via Anthropic API (requires non-identity-linked key)
-- `openrouter` — Any model via OpenRouter
-- `lmstudio` — Local model via LMStudio
+**Call 3 — `_score_profile_match()`**
+Profile fit. Returns `{score: 0-100, rationale: str}`.
+Evaluates JD against the candidate's `scoring_summary` from `config/profile.yaml`.
+Skipped if `profile.yaml` has no `scoring_summary`. Score 0 = not scored (not a zero-match).
+
+**Provider config** (`config/llm.yaml`):
+- `lmstudio` — Local model via LM Studio (primary; free, private)
+- `anthropic` — Claude via Anthropic API (fallback)
+- `openrouter` — Any model via OpenRouter (optional; benchmarking)
+
+**Async rule:** Always use `AsyncOpenAI` / `AsyncAnthropic`. Never sync clients in `run_in_executor`.
 
 ---
 
-## De-duplication
+## Scoring display
 
-Two layers prevent jobs from reappearing:
+Results and Tracking both show two badges per job:
 
-1. **Date gate** — `posted_date` on the card vs `today - max_days`. LinkedIn's `f_TPR` URL filter uses repost dates, not original dates, so we check the card date ourselves.
+- 🔑 `fit_score` — keyword alignment (always present for kept jobs)
+- 👤 `profile_score` — profile match (present if `profile.yaml` is configured)
 
-2. **Seen-URL dedup** — `data/seen_urls.json` stores LinkedIn job IDs (10-digit number extracted from URL) across all runs. Once a job appears in Results, it's marked seen permanently.
+Color coding: 🟢 ≥75 · 🟡 50–74 · 🔴 <50
+
+Sort order: location bucket → profile_score desc (if > 0) → fit_score desc → connection flag.
+
+---
+
+## Filtered-out display
+
+Skipped jobs are shown in the "Filtered" column with category badges derived from the skip reason:
+
+| Badge | Trigger keywords in reason |
+|-------|---------------------------|
+| 👤 IC role | "ic role", "individual contributor" |
+| 🛡️ Citizenship / clearance | "citizenship", "clearance", "authorized" |
+| 🏭 Domain expertise | "domain", "experience" |
+| 📉 Low fit score | "fit score", "score too low" |
+| 🔒 No description | "no job description", "blocked" |
+| 🏷️ Title filter | "title contains" |
+| 🚫 Filtered | (fallback) |
+
+---
+
+## Application pipeline (Tracking tab)
+
+```
+to_apply → applied → phone_screen → interview → offer
+                                               → rejected
+                                               → passed
+```
+
+**Add to pipeline:** ✅ Apply button in Results tab → `POST /api/tracking` with `status: "to_apply"`.
+
+**Remove from Results permanently:** 🗑 Discard button → `POST /api/discard` → `mark_seen([url])`. Job never reappears.
+
+**Auto-discard:** On Tracking tab load, jobs from runs >7 days old that were never tracked are discarded automatically.
+
+**Storage:** `data/tracked_jobs.json` — serialized `TrackedJob` list.
+
+---
+
+## User feedback signals (current state)
+
+These are the behavioral inputs available for preference learning.
+
+| Signal | Captured? | Location | Gap |
+|--------|-----------|----------|-----|
+| Track a job | ✅ Yes | tracked_jobs.json | No rationale captured |
+| Discard a job | ✅ Yes | seen_urls.json | No reason captured |
+| Status progression | ✅ Yes | tracked_jobs.json (status field) | Rich signal, unused for scoring |
+| Skip reason (when discarding) | ❌ No | — | Needs UI prompt + storage |
+| Track rationale | ❌ No | notes field exists but not prompted | Needs structured capture |
+| Open-but-no-action | ❌ No | — | Weak implicit signal, no tracking |
+| Signals → criteria feedback | ❌ No | — | No loop back to scoring/criteria |
 
 ---
 
 ## Configuration files
 
 ```yaml
-# config/job_criteria.yaml — global
+# config/job_criteria.yaml — global shared filters
 posting:
-  max_days: 1          # calendar day cutoff
+  max_days: 14
 location:
+  remote: true
   country: US
+company:
+  min_size: 50
+filters:
+  exclude_ic_roles: true   # added v3 — LLM-based IC detection
 
 # config/tracks/<name>.yaml — per track
 enabled: true
 min_score: 25
-search_query: >-       # sent directly to LinkedIn keyword search
+search_query: >-
   ("VP Engineering" OR ...) AND ("SaaS" OR ...)
 keywords:
-  domain_exclude:      # fast title filter + LLM instruction
-    - hardware
-    - fintech
-  preferred:           # used for scoring
-    - SaaS
-    - distributed systems
-  required:            # used in LLM skip check
-    - software
+  domain_exclude: [hardware, fintech]
+  preferred: [SaaS, distributed systems]
+  required: [software]
+
+# config/profile.yaml — candidate background
+name: Sachin Joshi
+scoring_summary: |
+  Rich free-text summary sent verbatim to LLM for profile-match scoring.
+  Includes: recent role, team size, achievements, fit/non-fit areas.
+
+# config/llm.yaml — LLM provider config
+provider: lmstudio
+model: google/gemma-4-12b-qat
+max_tokens: 300
+temperature: 0.1
+
+# config/keywords.yaml — shared keyword lists
+citizenship_exclude: [US citizen, security clearance, ...]
+domain_experience_rule: "..."
 ```
 
 ---
 
-## Data files (all gitignored)
+## API endpoints (complete)
 
-| File | Contents |
-|---|---|
-| `data/runs/<run_id>.json` | Full RunResult: kept + skipped jobs |
-| `data/tracked_jobs.json` | Application pipeline (TrackedJob list) |
-| `data/seen_urls.json` | Set of LinkedIn job IDs shown in any run |
-| `data/linkedin_session.json` | li_at cookie (optional, auth scraping) |
-| `data/screenshots/<run_id>/` | Playwright debug screenshots |
+| Method | Endpoint | What it does |
+|--------|---------|--------------|
+| `GET` | `/api/config/shared` | Load shared filters |
+| `POST` | `/api/config/shared` | Save shared filters |
+| `GET` | `/api/config/profile` | Load candidate profile |
+| `POST` | `/api/config/profile` | Save candidate profile |
+| `GET` | `/api/config/llm` | Load LLM config |
+| `POST` | `/api/config/llm` | Save LLM config |
+| `GET` | `/api/config/{track}` | Load a track config |
+| `POST` | `/api/config/{track}` | Save a track config |
+| `POST` | `/api/run` | Trigger job search (`?track=all\|name&source=ui\|schedule`) |
+| `GET` | `/api/run/status` | Last run summary |
+| `GET` | `/api/schedule` | Get schedule config |
+| `POST` | `/api/schedule` | Save schedule |
+| `GET` | `/api/results` | List runs (`?track=&limit=20`) |
+| `GET` | `/api/results/{run_id}` | Full run result |
+| `GET` | `/api/tracking` | List tracked jobs |
+| `POST` | `/api/tracking` | Add job to tracking |
+| `PATCH` | `/api/tracking` | Update status/notes |
+| `DELETE` | `/api/tracking?url=...` | Remove tracked job |
+| `POST` | `/api/discard` | Discard job (mark seen) |
+| `POST` | `/api/discard/auto` | Auto-discard jobs from old runs |
+| `GET` | `/api/logs/latest` | Logs for most recent run |
+| `GET` | `/api/logs/{run_id}` | Logs for specific run |
+
+**Route ordering note:** `/api/config/profile` and `/api/config/llm` must be registered *before* `/api/config/{track}` or FastAPI's catch-all will shadow them.
+
+---
+
+## Data models (current)
+
+```python
+@dataclass
+class JobResult:
+    title: str; company: str; location: str; posted_date: str
+    fit_score: int; gaps: List[str]; url: str; track: str
+    description: str = ""
+    score_rationale: str = ""    # keyword score explanation
+    profile_score: int = 0       # 0 = not scored (not a zero-match)
+    profile_rationale: str = ""  # profile match explanation
+    previously_shown: bool = False
+    company_size: str = ""
+    industry_priority: int = 5   # 1=Cyber 2=Identity 3=Data 4=Software 5=Other
+    industry_label: str = ""
+    location_priority: int = 3   # 1=Bay Area 2=West Coast 3=US/Remote
+    location_label: str = ""
+    has_connection: bool = False
+    connection_contacts: List[str] = field(default_factory=list)
+
+@dataclass
+class SkippedJob:
+    title: str; company: str; url: str; reason: str; track: str
+
+@dataclass
+class TrackedJob:
+    url: str; title: str; company: str; location: str
+    fit_score: int; track: str; run_id: str; added_at: str
+    status: TrackingStatus = "to_apply"
+    notes: str = ""; description: str = ""
+    score_rationale: str = ""; profile_score: int = 0
+    profile_rationale: str = ""
+    company_size: str = ""; industry_priority: int = 5
+    industry_label: str = ""; location_priority: int = 3
+    location_label: str = ""; has_connection: bool = False
+    connection_contacts: List[str] = field(default_factory=list)
+
+TrackingStatus = Literal[
+    "to_apply", "applied", "phone_screen", "interview",
+    "offer", "rejected", "passed", "new"  # "new" = legacy alias
+]
+
+@dataclass
+class RunResult:
+    run_id: str; track: str; triggered_by: TriggeredBy
+    started_at: str; completed_at: str
+    jobs: List[JobResult] = field(default_factory=list)
+    skipped: List[SkippedJob] = field(default_factory=list)
+```
+
+---
+
+## Preference Learning Agent (src/preference_agent.py)
+
+Observes user actions (track / discard / status changes), derives preference rules via LLM,
+injects those rules into scoring, and proposes criteria changes as suggestions.
+
+### Data flow
+
+```
+User clicks Apply or Discard
+  → api.py: POST /api/tracking or /api/discard  (with full job metadata)
+  → preference_agent.on_action()
+      → preference_store.add_signal()            (save signal to preferences.json)
+      → should_ask() → bool
+      → if N new signals since last derivation:
+          derive_rules()  → LLM call → learned_rules[]
+          generate_suggestions() → LLM call → Suggestion[]
+      → return AgentResponse(ask, question, derived, new_suggestions)
+  → API returns agent response to UI
+  → UI: if ask=True, show rationale prompt
+  → User types reason → POST /api/agent/signal → add_signal() (updates existing)
+
+At scoring time (job_filter._score_profile_match):
+  → preference_agent.augment_profile_context(profile_summary)
+      → appends learned_rules[] to the profile text
+      → scoring LLM now sees both candidate background AND learned preferences
+```
+
+### Files
+
+| File | Role |
+|------|------|
+| `src/preference_store.py` | Data models (PreferenceSignal, Suggestion, PreferenceStore) + load/save |
+| `src/preference_agent.py` | Agent logic: on_action, derive_rules, generate_suggestions, apply_suggestion |
+| `data/preferences.json` | Signal history + learned rules + suggestions (gitignored) |
+| `config/agent.yaml` | Thresholds: min_signals, derive_every_n, ask_below_confidence, autonomy_level |
+
+### Autonomy levels (config/agent.yaml)
+
+```yaml
+autonomy_level: suggest       # proposes changes, user approves (default)
+autonomy_level: auto_apply    # auto-applies low-risk keyword additions
+```
+
+### Agent API endpoints
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/api/agent/state` | Signal counts, confidence, rules, pending suggestions |
+| POST | `/api/agent/signal` | Record signal with explicit rationale |
+| POST | `/api/agent/derive` | Trigger rule derivation (manual) |
+| GET | `/api/agent/suggestions` | List pending suggestions |
+| POST | `/api/agent/suggestions/{id}/apply` | Apply suggestion to config |
+| POST | `/api/agent/suggestions/{id}/dismiss` | Dismiss suggestion |
+
+### Signal types
+
+| Action | Source | Signal strength |
+|--------|--------|----------------|
+| `tracked` | Apply button | Strong positive |
+| `discarded` | Discard button | Strong negative |
+| `rejected` | Status change in Tracking tab | Strong negative (late-stage) |
+| `offer` | Status change | Strong positive (ground truth) |
+| `interview` | Status change | Moderate positive |
+
+### Confidence model
+
+```
+confidence = min(1.0, signal_count / (derive_every_n_signals * 5))
+ask_below_confidence: 0.4    → ask for all signals when < 40% confident
+                             → always ask for discard (high-value signal)
+```
+
+### Rule injection in scoring
+
+`_score_profile_match()` in job_filter.py calls `agent.augment_profile_context(profile_summary)`
+before constructing the prompt. When rules exist, the LLM receives:
+
+```
+[candidate background]
+...
+
+Additionally, based on this candidate's past behaviour, they have shown these preferences:
+- Prefers companies with 500–5000 employees
+- Consistently tracks platform/infra roles over product
+- Has discarded 3 fintech roles despite scores >70
+Use these as additional context when scoring the match.
+```
+
+---
+
+## Existing agent.py (resume-tailoring, standalone)
+
+`src/agent.py` is a separate resume-coach agent — not integrated into the main pipeline.
+
+```
+Pattern: tool-call loop (correct pattern for agentic work)
+Tools:   score_fit(score, reasoning)
+         identify_gaps(gaps[])
+Client:  sync OpenAI (⚠ bug — must use AsyncOpenAI per CLAUDE.md)
+Status:  prototype only; unused in main flow
+```
+
+This is the skeleton for the agentic preference-learning harness. The loop pattern is right; tools and integration point need redesigning.
 
 ---
 
 ## Key design decisions
 
-**No database** — JSON files are enough for a personal tool running once a day. `store.py` has a single-file swap boundary if this ever needs SQLite.
+**No database** — JSON files are enough for a personal tool running once a day. `store.py` is the single I/O boundary; swapping to SQLite means changing only that file.
 
 **Thin API routes** — all business logic in `job_picker.py`, `job_filter.py`, `scraper.py`. `api.py` only marshals requests/responses.
 
-**Bare imports in app.py** — `streamlit run src/app.py` adds `src/` to sys.path, so `app.py` imports `from config import ...` not `from src.config import ...`.
+**Seen-URL scope** — only `kept` jobs are marked seen. A job rejected by LLM can be re-evaluated if track criteria change. A discarded or applied job is marked seen immediately.
 
-**run_id before loop** — `run_id = _run_id()` must be called before iterating tracks so all tracks in one run share the same ID and screenshot directory.
+**`profile_score: 0` means not scored** — not a zero match. Display and sort logic must treat 0 as absent, not as a bad score.
+
+**Anonymous scraping is stable** — authenticated scraping with `li_at` alone causes `ERR_TOO_MANY_REDIRECTS`. Anonymous gives 40–60 cards/run, sufficient for daily personal use.
+
+**Word-level company matching** — `connections.py` uses word-level subset matching (not substring) to avoid `"gen"` matching `"agentic"` or `"genesis"`. A single short word (<5 chars) does not match alone.
+
+**Silent exceptions are bugs** — no bare `except Exception: pass`. Every caught exception must log the input and what default is being returned. See CLAUDE.md Exception Handling Policy.

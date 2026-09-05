@@ -1,0 +1,40 @@
+# config/profile.yaml
+# Used to score job descriptions against your actual background.
+# Edit the scoring_summary to tune how the LLM evaluates fit.
+
+name: Sachin Joshi
+target_titles:
+  - VP of Engineering
+  - Vice President of Engineering
+  - Senior Director of Engineering
+  - Director of Engineering
+
+scoring_summary: |
+  Sachin is a strategic technology executive with 20+ years of experience scaling
+  SaaS platforms, data infrastructure, and engineering organizations at Cisco and Symantec.
+
+  Recent role: VP Engineering at Cisco (2024–2026), leading a 400+ person global org
+  with a $48M internal P&L across shared services: data platforms, identity & IAM,
+  agentic AI, foundational services, and partner GTM.
+
+  Key achievements:
+  - Built a cloud-agnostic Data Lakehouse ($150M+ enablement) using Apache Iceberg,
+    Flink, Spark, and Pinot — 100TB+/day, sovereign compliance (FedRAMP, GDPR, SOC II)
+  - Architected CHAI (Control Hub AI), a multi-agent RAG chatbot — first conversational
+    AI through Cisco's Responsible AI framework
+  - Grew Webex wholesale platform 157% YoY AOV via partner integrations
+  - Unified 5 data teams, reduced COGS by $11M, cut support calls 63% via real-time OLAP
+  - Modernized IAM: 3x auth scale, passkeys, SCIM identity lifecycle
+  - Built SEP Cloud at Symantec from $0 to $25M ARR; ATP Endpoint scaled to $100M revenue
+  - 85% of 2,000-engineer Webex org transitioned to agentic AI pipeline
+
+  Strong fit for roles requiring:
+  - Engineering leadership of platform/data/shared-services orgs (50–500+ engineers)
+  - SaaS scale, cloud-native architecture, distributed systems
+  - Data platform strategy (Lakehouse, real-time analytics, ML/AI infra)
+  - Identity & access management, zero trust, cybersecurity SaaS
+  - Agentic AI / LLM product delivery
+  - B2B enterprise software, multi-tenant platforms
+
+  Not a fit for: hardware engineering, manufacturing, regulated industries (healthcare,
+  fintech, insurance), defense/clearance roles, or roles focused on consumer products.

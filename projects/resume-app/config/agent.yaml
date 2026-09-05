@@ -1,0 +1,16 @@
+# config/agent.yaml — Preference learning agent configuration
+
+# Minimum signals before the agent will attempt rule derivation
+min_signals_to_derive: 5
+
+# Re-derive rules every N new signals since last derivation
+derive_every_n_signals: 10
+
+# Ask user for rationale when confidence is below this threshold (0–1)
+# Confidence = signal_count / (derive_every_n_signals * 5)
+ask_below_confidence: 0.4
+
+# Autonomy level:
+#   suggest       — agent proposes changes, user approves everything (default)
+#   auto_apply    — agent auto-applies low-risk keyword additions; user approves filters
+autonomy_level: suggest
