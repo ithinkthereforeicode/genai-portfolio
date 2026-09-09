@@ -1,0 +1,53 @@
+# Portal app registry
+# Each entry appears as a card on the dashboard.
+# health_url: polled on every page load to show live status
+# url: where the user is sent when they click Launch
+
+apps:
+  - id: resume-app
+    name: Resume App
+    tagline: Daily job search agent with LLM scoring
+    icon: 📋
+    color: "#2563EB"
+    url: "http://localhost:8501"
+    health_url: "http://localhost:8000/api/run/status"
+    tags: [FastAPI, Streamlit, Playwright, LLM]
+    description: >
+      Scrapes LinkedIn daily, filters and scores jobs with an LLM,
+      tracks your application pipeline. Includes a preference-learning
+      agent and a target companies watch list.
+    github: ""   # fill in when pushed
+    status: local
+
+  - id: job-agent
+    name: Job Agent
+    tagline: Profile-aware VP-level job search · self-tuning from behavior
+    icon: 🤖
+    color: "#059669"
+    url: "http://localhost:8502"
+    health_url: "http://localhost:8001/healthz"
+    tags: [FastAPI, Streamlit, APScheduler, LangGraph, Playwright, Nemotron]
+    description: >
+      Reads your LinkedIn profile and resume to understand who you are — no keywords
+      required. Scrapes ATS boards (Greenhouse + Lever), Tavily web discovery, and
+      LinkedIn anonymously every day at 05:30 PT. Scores each job holistically against
+      your candidate model. Learns from your Save/Discard behavior and tunes itself:
+      Behavior Observer logs signals, Pattern Analyzer proposes config changes, Tuning
+      Dashboard lets you approve or reject them. Includes a 6-tab Streamlit UI with
+      live pipeline progress, schedule control, and a full tuning audit trail.
+    github: ""
+    status: local
+
+  # ── Add future apps below ──────────────────────────────────────────
+  # - id: benchmark-app
+  #   name: LLM Benchmark
+  #   tagline: Compare models on classification tasks
+  #   icon: 📊
+  #   color: "#7C3AED"
+  #   url: "http://localhost:8502"
+  #   health_url: "http://localhost:8502/healthz"
+  #   tags: [OpenRouter, LangGraph, Evaluation]
+  #   description: >
+  #     Runs 7-model benchmarks on LinkedIn post classification.
+  #     Benchmarks precision/recall tradeoffs across Groq, Anthropic, OpenRouter.
+  #   status: planned
