@@ -29,6 +29,18 @@ def _title_excluded(title: str, domain_excludes: List[str]) -> Optional[str]:
     return next((kw for kw in domain_excludes if kw in title_lower), None)
 
 
+def _detect_seniority(title: str) -> str:
+    """Detect seniority level from job title: VP, Senior Director, Director, or empty."""
+    t = title.lower()
+    if any(x in t for x in ("vp", "vice president", "v.p.")):
+        return "VP"
+    if "senior director" in t or "sr. director" in t or "sr director" in t:
+        return "Senior Director"
+    if "director" in t:
+        return "Director"
+    return ""
+
+
 async def _llm_judge(prompt: str) -> str:
     """Call the configured LLM provider via llm_client."""
     logger.log_debug(f"LLM prompt ({len(prompt)} chars): {prompt[:100]}...")
@@ -292,6 +304,7 @@ async def _process_one_job(
             location_label=classification["location_label"],
             has_connection=len(contacts) > 0,
             connection_contacts=contacts,
+            seniority_level=_detect_seniority(title),
         ), None
 
 

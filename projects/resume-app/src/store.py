@@ -6,13 +6,35 @@ DB-swap ready: to switch to a database, replace only this file.
 STORE_DIR env var overrides the default path (used in tests).
 """
 
+import dataclasses
 import json
 import os
+import sys
 from dataclasses import asdict
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Type, TypeVar
 
 from src.models import JobResult, RunResult, SkippedJob, TrackedJob
+
+_DC = TypeVar("_DC")
+
+
+def _safe_load(cls: Type[_DC], data: dict, defaults: dict = None) -> Optional[_DC]:
+    """
+    Schema-tolerant dataclass constructor.
+    - Strips keys not in cls (forward-compatibility: old data with extra fields)
+    - Fills missing required fields from `defaults` (backward-compatibility)
+    - Returns None and logs a warning on any remaining TypeError
+    """
+    known = {f.name for f in dataclasses.fields(cls)}
+    entry = {k: v for k, v in data.items() if k in known}
+    for field, default in (defaults or {}).items():
+        entry.setdefault(field, default)
+    try:
+        return cls(**entry)
+    except TypeError as e:
+        print(f"WARN _safe_load({cls.__name__}): {e} | keys={list(entry)}", file=sys.stderr)
+        return None
 
 
 def _store_dir() -> Path:
@@ -29,14 +51,21 @@ def _run_path(run_id: str) -> Path:
 
 def _run_from_dict(data: dict) -> RunResult:
     """Deserialize a dict into a RunResult (with nested JobResult + SkippedJob lists)."""
-    import dataclasses
-    from src.models import JobResult, RunResult, SkippedJob, TrackedJob
-    jobs = [JobResult(**j) for j in data.pop("jobs", [])]
-    skipped = [SkippedJob(**s) for s in data.pop("skipped", [])]
-    # Strip any extra keys not in RunResult (e.g. source_run added by rescore.py)
-    known = {f.name for f in dataclasses.fields(RunResult)}
-    data = {k: v for k, v in data.items() if k in known}
-    return RunResult(**data, jobs=jobs, skipped=skipped)
+    _JOB_DEFAULTS = {"gaps": [], "description": "", "score_rationale": "",
+                     "profile_score": 0, "profile_rationale": "", "previously_shown": False,
+                     "company_size": "", "industry_priority": 5, "industry_label": "",
+                     "location_priority": 3, "location_label": "",
+                     "has_connection": False, "connection_contacts": []}
+    jobs    = [j for j in (_safe_load(JobResult,   j, _JOB_DEFAULTS) for j in data.pop("jobs",    [])) if j]
+    skipped = [s for s in (_safe_load(SkippedJob,  s)                for s in data.pop("skipped", [])) if s]
+    run = _safe_load(RunResult, data, {"jobs": jobs, "skipped": skipped})
+    if run is None:
+        raise ValueError(f"Cannot deserialize RunResult: {list(data)}")
+    # _safe_load strips jobs/skipped from data dict before RunResult is built;
+    # reattach them (they were already popped above, passed as defaults)
+    run.jobs    = jobs
+    run.skipped = skipped
+    return run
 
 
 def save_run(run: RunResult) -> str:
@@ -125,10 +154,30 @@ def _save_tracking_raw(jobs: List[dict]) -> None:
 
 
 def get_tracked_jobs() -> List[TrackedJob]:
-    """Return all tracked jobs, newest-added first."""
-    raw = _load_tracking_raw()
-    jobs = [TrackedJob(**j) for j in raw]
-    return sorted(jobs, key=lambda j: j.added_at, reverse=True)
+    """Return all tracked jobs, newest-added first.
+
+    - Uses _safe_load so old data with extra/missing fields never crashes.
+    - Deduplicates by URL: if the same URL appears more than once (legacy
+      data written before add_tracked_job enforced uniqueness), keeps the
+      newest entry. Prevents StreamlitDuplicateElementKey in the UI.
+    """
+    _TRACK_DEFAULTS = {
+        "run_id":   "legacy",
+        "added_at": "2000-01-01T00:00:00+00:00",
+        "status":   "to_apply",
+    }
+    raw  = _load_tracking_raw()
+    jobs = [j for j in (_safe_load(TrackedJob, r, _TRACK_DEFAULTS) for r in raw) if j]
+
+    # Deduplicate: sort newest-first, then keep first occurrence of each URL
+    jobs.sort(key=lambda j: j.added_at, reverse=True)
+    seen_urls: set = set()
+    unique: List[TrackedJob] = []
+    for j in jobs:
+        if j.url not in seen_urls:
+            seen_urls.add(j.url)
+            unique.append(j)
+    return unique
 
 
 def add_tracked_job(job: TrackedJob) -> None:

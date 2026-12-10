@@ -1,0 +1,420 @@
+# config/target_companies.yaml
+# Companies I am actively interested in.
+# Jobs from these companies are marked with ★ in Results.
+# Scraped less frequently than the main LinkedIn feed (configurable below).
+#
+# Last cleaned: 2026-09-08
+#   - Removed defunct/wound-down: Lacework, HyTrust, CloudPassage, CipherCloud,
+#     Cavirin, Virsec, Nominum, Actiance, Shape Security, Blue Coat, FireEye
+#   - Updated acquired: Centrify → Delinea, ForgeRock → Ping Identity,
+#     Symantec/Blue Coat → Broadcom careers
+#   - Added: Saviynt, SailPoint, CyberArk, BeyondTrust, Beyond Identity,
+#     Ping Identity, Cloudflare, Snyk, Varonis, Torq, Anvilogic, Arctic Wolf,
+#     Salt Security, HashiCorp, Drata, Semgrep
+
+scrape_frequency_days: 7
+
+companies:
+
+  # ── IAM / IGA — strong profile fit ───────────────────────────────────────────
+  - name: Okta
+    category: security
+    subcategory: IAM
+    career_url: https://www.okta.com/company/careers/
+    priority: high
+    enabled: true
+
+  - name: Ping Identity
+    category: security
+    subcategory: IAM
+    career_url: https://www.pingidentity.com/en/company/careers.html
+    priority: high
+    enabled: true
+
+  - name: SailPoint
+    category: security
+    subcategory: IGA
+    career_url: https://www.sailpoint.com/careers/
+    priority: high
+    enabled: true
+
+  - name: Saviynt
+    category: security
+    subcategory: IGA
+    career_url: https://saviynt.com/careers/
+    priority: high
+    enabled: true
+
+  - name: One Identity
+    category: security
+    subcategory: IGA
+    career_url: https://www.oneidentity.com/company/careers.aspx
+    priority: medium
+    enabled: true
+
+  - name: Nok Nok Labs
+    category: security
+    subcategory: IAM
+    career_url: https://www.noknok.com/company/careers/
+    priority: medium
+    enabled: true
+
+  - name: Beyond Identity
+    category: security
+    subcategory: passwordless
+    career_url: https://www.beyondidentity.com/company/careers
+    priority: medium
+    enabled: true
+
+  # ── PAM / Privileged Access ───────────────────────────────────────────────────
+  - name: CyberArk
+    category: security
+    subcategory: PAM
+    career_url: https://www.cyberark.com/careers/
+    priority: high
+    enabled: true
+
+  - name: BeyondTrust
+    category: security
+    subcategory: PAM
+    career_url: https://www.beyondtrust.com/company/careers
+    priority: high
+    enabled: true
+
+  - name: Delinea
+    category: security
+    subcategory: PAM
+    career_url: https://delinea.com/company/careers
+    priority: high
+    enabled: true
+
+  # ── SASE / Zero Trust ─────────────────────────────────────────────────────────
+  - name: Zscaler
+    category: security
+    subcategory: SASE
+    career_url: https://www.zscaler.com/careers
+    priority: high
+    enabled: true
+
+  - name: Netskope
+    category: security
+    subcategory: SASE
+    career_url: https://www.netskope.com/company/careers
+    priority: high
+    enabled: true
+
+  - name: Illumio
+    category: security
+    subcategory: zero-trust
+    career_url: https://www.illumio.com/company/careers
+    priority: high
+    enabled: true
+
+  - name: Cloudflare
+    category: security
+    subcategory: network-security
+    career_url: https://www.cloudflare.com/careers/
+    priority: high
+    enabled: true
+
+  # ── Security Platform / XDR / NGFW ───────────────────────────────────────────
+  - name: Palo Alto Networks
+    category: security
+    subcategory: NGFW
+    career_url: https://www.paloaltonetworks.com/company/careers
+    priority: high
+    enabled: true
+
+  - name: CrowdStrike
+    category: security
+    subcategory: XDR
+    career_url: https://www.crowdstrike.com/careers/
+    priority: high
+    enabled: true
+
+  - name: SentinelOne
+    category: security
+    subcategory: XDR
+    career_url: https://www.sentinelone.com/careers/
+    priority: high
+    enabled: true
+
+  - name: Trellix
+    category: security
+    subcategory: XDR
+    career_url: https://www.trellix.com/careers/
+    priority: medium
+    enabled: true
+
+  - name: Fortinet
+    category: security
+    subcategory: NGFW
+    career_url: https://www.fortinet.com/careers
+    priority: medium
+    enabled: true
+
+  # ── Cloud Security ────────────────────────────────────────────────────────────
+  - name: Wiz
+    category: security
+    subcategory: cloud-security
+    career_url: https://www.wiz.io/careers
+    priority: high
+    enabled: true
+
+  - name: Orca Security
+    category: security
+    subcategory: cloud-security
+    career_url: https://orca.security/about/careers/
+    priority: medium
+    enabled: true
+
+  - name: Sysdig
+    category: security
+    subcategory: cloud-security
+    career_url: https://sysdig.com/careers/
+    priority: medium
+    enabled: true
+
+  - name: Aqua Security
+    category: security
+    subcategory: cloud-security
+    career_url: https://www.aquasec.com/careers/
+    priority: medium
+    enabled: true
+
+  - name: Imperva
+    category: security
+    subcategory: app-security
+    career_url: https://www.imperva.com/company/careers/
+    priority: medium
+    enabled: true
+
+  # ── API Security ──────────────────────────────────────────────────────────────
+  - name: Salt Security
+    category: security
+    subcategory: api-security
+    career_url: https://salt.security/careers
+    priority: medium
+    enabled: true
+
+  - name: Traceable
+    category: security
+    subcategory: api-security
+    career_url: https://www.traceable.ai/careers
+    priority: medium
+    enabled: true
+
+  # ── AppSec / DevSec ───────────────────────────────────────────────────────────
+  - name: Snyk
+    category: security
+    subcategory: appsec
+    career_url: https://snyk.io/careers/
+    priority: medium
+    enabled: true
+
+  - name: Semgrep
+    category: security
+    subcategory: appsec
+    career_url: https://semgrep.dev/careers
+    priority: medium
+    enabled: true
+
+  - name: Veracode
+    category: security
+    subcategory: appsec
+    career_url: https://www.veracode.com/careers
+    priority: medium
+    enabled: true
+
+  # ── Email / Endpoint Security ─────────────────────────────────────────────────
+  - name: Proofpoint
+    category: security
+    subcategory: email-security
+    career_url: https://www.proofpoint.com/us/careers
+    priority: medium
+    enabled: true
+
+  - name: Abnormal Security
+    category: security
+    subcategory: email-security
+    career_url: https://abnormalsecurity.com/about/careers
+    priority: medium
+    enabled: true
+
+  - name: Lookout
+    category: security
+    subcategory: mobile-security
+    career_url: https://www.lookout.com/about/careers
+    priority: medium
+    enabled: true
+
+  # ── SIEM / SOC / Analytics ────────────────────────────────────────────────────
+  - name: Splunk
+    category: security
+    subcategory: SIEM
+    career_url: https://www.splunk.com/en_us/careers.html
+    priority: high
+    enabled: true
+
+  - name: Exabeam
+    category: security
+    subcategory: SIEM
+    career_url: https://www.exabeam.com/company/careers/
+    priority: medium
+    enabled: true
+
+  - name: Anvilogic
+    category: security
+    subcategory: SIEM
+    career_url: https://www.anvilogic.com/careers
+    priority: medium
+    enabled: true
+
+  - name: Panther Labs
+    category: security
+    subcategory: SIEM
+    career_url: https://runpanther.io/careers/
+    priority: medium
+    enabled: true
+
+  # ── Security Automation / SOAR ────────────────────────────────────────────────
+  - name: Torq
+    category: security
+    subcategory: SOAR
+    career_url: https://torq.io/careers/
+    priority: medium
+    enabled: true
+
+  - name: Tines
+    category: security
+    subcategory: SOAR
+    career_url: https://www.tines.com/careers
+    priority: medium
+    enabled: true
+
+  # ── Data Security / Privacy ───────────────────────────────────────────────────
+  - name: Rubrik
+    category: security
+    subcategory: data-security
+    career_url: https://www.rubrik.com/company/careers
+    priority: medium
+    enabled: true
+
+  - name: Varonis
+    category: security
+    subcategory: data-security
+    career_url: https://www.varonis.com/careers
+    priority: medium
+    enabled: true
+
+  - name: BigID
+    category: security
+    subcategory: data-privacy
+    career_url: https://bigid.com/careers/
+    priority: medium
+    enabled: true
+
+  - name: Securiti
+    category: security
+    subcategory: data-security
+    career_url: https://securiti.ai/careers/
+    priority: medium
+    enabled: true
+
+  # ── Compliance / GRC ──────────────────────────────────────────────────────────
+  - name: Vanta
+    category: security
+    subcategory: compliance
+    career_url: https://www.vanta.com/careers
+    priority: medium
+    enabled: true
+
+  - name: Drata
+    category: security
+    subcategory: compliance
+    career_url: https://drata.com/company/careers
+    priority: medium
+    enabled: true
+
+  # ── Secrets / PKI / Infrastructure Security ───────────────────────────────────
+  - name: HashiCorp
+    category: security
+    subcategory: secrets-mgmt
+    career_url: https://www.hashicorp.com/careers
+    priority: medium
+    enabled: true
+
+  - name: Kiteworks
+    category: security
+    subcategory: data-security
+    career_url: https://www.kiteworks.com/company/careers/
+    priority: medium
+    enabled: true
+
+  # ── Vulnerability / DNS / Network ────────────────────────────────────────────
+  - name: Qualys
+    category: security
+    subcategory: vulnerability-mgmt
+    career_url: https://www.qualys.com/company/careers/
+    priority: medium
+    enabled: true
+
+  - name: Infoblox
+    category: security
+    subcategory: DNS-security
+    career_url: https://www.infoblox.com/company/careers/
+    priority: medium
+    enabled: true
+
+  - name: ForeScout
+    category: security
+    subcategory: network-security
+    career_url: https://www.forescout.com/company/careers/
+    priority: medium
+    enabled: true
+
+  # ── MDR / Managed Security ────────────────────────────────────────────────────
+  - name: Arctic Wolf
+    category: security
+    subcategory: MDR
+    career_url: https://arcticwolf.com/company/careers/
+    priority: medium
+    enabled: true
+
+  - name: Expel
+    category: security
+    subcategory: MDR
+    career_url: https://expel.com/careers/
+    priority: medium
+    enabled: true
+
+  # ── Bug Bounty / Community ────────────────────────────────────────────────────
+  - name: HackerOne
+    category: security
+    subcategory: bug-bounty
+    career_url: https://www.hackerone.com/careers
+    priority: medium
+    enabled: true
+
+  # ── Broadcom portfolio (Symantec + others) ────────────────────────────────────
+  - name: Broadcom Security
+    category: security
+    subcategory: endpoint
+    career_url: https://careers.broadcom.com/
+    priority: low
+    enabled: true
+
+  # ── Skyhigh (CASB — spun out of McAfee) ──────────────────────────────────────
+  - name: Skyhigh Security
+    category: security
+    subcategory: CASB
+    career_url: https://www.skyhighsecurity.com/about/careers.html
+    priority: medium
+    enabled: true
+
+  - name: Menlo Security
+    category: security
+    subcategory: browser-security
+    career_url: https://www.menlosecurity.com/company/careers/
+    priority: low
+    enabled: true

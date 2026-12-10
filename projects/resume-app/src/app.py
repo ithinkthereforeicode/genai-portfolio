@@ -53,6 +53,31 @@ TRACKS = {
     "identity-security": "Identity + Security",
 }
 
+# ── OSS Data Framework detector ───────────────────────────────────────────────
+# Checks job title + description for Iceberg and open-source big-data frameworks.
+# Returns a list of detected labels (empty = no signal).
+import re as _re
+
+_OSS_DATA_PATTERNS = [
+    ("🧊 Iceberg",     r"\biceberg\b"),
+    ("🏔 Hudi",        r"\bhudi\b"),
+    ("△ Delta Lake",   r"\bdelta[\s\-]lake\b"),
+    ("⚡ Spark",       r"\bpyspark\b|\bspark[\s\-]sql\b|\bapache[\s\-]spark\b"),
+    ("🌊 Flink",       r"\bapache[\s\-]flink\b|\bflink\b"),
+    ("📨 Kafka",       r"\bapache[\s\-]kafka\b|\bkafka\b"),
+    ("🔷 Trino",       r"\btrino\b|\bpresto\b"),
+    ("🏗 dbt",         r"\bdbt\b"),
+    ("🏠 Lakehouse",   r"\blakehouse\b|\bopen[\s\-]table[\s\-]format\b"),
+    ("🦅 Kyuubi",      r"\bkyuubi\b"),
+]
+
+
+def _oss_signal(title: str, description: str = "") -> list:
+    """Return list of OSS data framework labels found in title+description."""
+    combined = (title + " " + description).lower()
+    return [label for label, pat in _OSS_DATA_PATTERNS if _re.search(pat, combined)]
+
+
 STATUS_LABELS = {
     "to_apply":     "📋 To Apply",
     "new":          "📋 To Apply",   # legacy alias
@@ -64,8 +89,8 @@ STATUS_LABELS = {
     "passed":       "⏭ Passed",
 }
 
-tab_configure, tab_run, tab_results, tab_tracking, tab_logs = st.tabs([
-    "⚙️ Configure", "▶ Run & Schedule", "📊 Results", "📌 Tracking", "🪵 Logs"
+tab_configure, tab_run, tab_results, tab_tracking, tab_companies, tab_logs = st.tabs([
+    "⚙️ Configure", "▶ Run & Schedule", "📊 Results", "📌 Tracking", "🏢 Companies", "🪵 Logs"
 ])
 
 # ── Tab 1: Configure ──────────────────────────────────────────────────────────
@@ -360,10 +385,87 @@ with tab_run:
         })
         st.success("Schedule saved!") if ok else st.error("Save failed.")
 
+    # ── ATS Direct Search ─────────────────────────────────────────────────────
+    st.divider()
+    st.subheader("🏢 ATS Direct Search")
+    st.caption(
+        "Scrapes company job portals directly via Greenhouse / Lever APIs — "
+        "no LinkedIn, no Playwright. Runs all companies in parallel. "
+        "Results appear in the **Tracking** tab alongside LinkedIn results."
+    )
+
+    try:
+        _ats_companies = api_client.list_ats_companies()
+        _ats_names = [c["company"] for c in _ats_companies]
+        _ats_by_type = {}
+        for c in _ats_companies:
+            _ats_by_type.setdefault(c["ats_type"], []).append(c["company"])
+    except Exception:
+        _ats_names = []
+        _ats_by_type = {}
+
+    if _ats_names:
+        # Show breakdown by ATS type
+        _info_parts = [f"**{t.title()}** ({', '.join(names)})" for t, names in sorted(_ats_by_type.items())]
+        st.info("  ·  ".join(_info_parts))
+
+    ats_col1, ats_col2 = st.columns([2, 1])
+    with ats_col1:
+        ats_selected = st.multiselect(
+            "Companies to scrape (all selected = scrape everything)",
+            options=_ats_names,
+            default=_ats_names,
+            help="Deselect companies to run a partial scrape.",
+        )
+    with ats_col2:
+        ats_track = st.selectbox(
+            "Track for scoring",
+            options=list(TRACKS.keys()),
+            index=list(TRACKS.keys()).index("identity-security")
+                if "identity-security" in TRACKS else 0,
+            format_func=lambda k: TRACKS[k],
+            key="ats_track_select",
+        )
+
+    ats_run_col, ats_status_col = st.columns([1, 2])
+    with ats_run_col:
+        if st.button("▶ Run ATS Search", type="primary", disabled=not ats_selected):
+            with st.spinner(f"Scraping {len(ats_selected)} companies in parallel…"):
+                try:
+                    res = api_client.trigger_ats_run(
+                        companies=ats_selected if ats_selected != _ats_names else None,
+                        track=ats_track,
+                    )
+                    st.success(
+                        f"Done!  **{res.get('jobs_found', 0)} jobs** kept, "
+                        f"{res.get('jobs_skipped', 0)} filtered.  "
+                        f"Run ID: `{res.get('run_id')}`"
+                    )
+                except Exception as e:
+                    st.error(f"ATS run failed: {e}")
+
+    with ats_status_col:
+        if _ats_companies:
+            _gh = len(_ats_by_type.get("greenhouse", []))
+            _lv = len(_ats_by_type.get("lever", []))
+            _wd = len(_ats_by_type.get("workday", []))
+            st.metric("Registered companies", len(_ats_names))
+            st.caption(
+                f"Greenhouse: {_gh}  ·  Lever: {_lv}"
+                + (f"  ·  Workday (stub): {_wd}" if _wd else "")
+            )
+
 
 # ── Tab 3: Results ────────────────────────────────────────────────────────────
 with tab_results:
     st.header("Results")
+    # Load target company names once for ★ badge
+    try:
+        _target_company_names = {
+            c["name"].lower() for c in api_client.get_companies() if c.get("enabled")
+        }
+    except Exception:
+        _target_company_names = set()
 
     # ── Rationale prompt (shown after track/discard if agent asks) ────────────
     pending = st.session_state.get("pending_rationale")
@@ -480,11 +582,17 @@ with tab_results:
         runs = []
         st.warning("Could not load results — is the API running?")
 
-    # Load tracked URLs once — used to show Apply button state
+    # Load tracked URLs once — used to show button state.
+    # _tracked_urls: any tracked job (to disable Save)
+    # _applied_urls: jobs with status "applied" or beyond (to disable Mark Applied)
     try:
-        _tracked_urls = {j["url"] for j in api_client.get_tracked_jobs()}
+        _all_tracked = api_client.get_tracked_jobs()
+        _tracked_urls = {j["url"] for j in _all_tracked}
+        _APPLIED_STATUSES = {"applied", "phone_screen", "interview", "offer", "rejected", "passed"}
+        _applied_urls = {j["url"] for j in _all_tracked if j.get("status") in _APPLIED_STATUSES}
     except Exception:
         _tracked_urls = set()
+        _applied_urls = set()
 
     if not runs:
         st.info("No results yet. Run a job search first.")
@@ -521,7 +629,17 @@ with tab_results:
 
                     seen_tag = "  👀 _Seen before_" if job.get("previously_shown") else ""
                     conn_tag = "  ⚡ _Connection_" if job.get("has_connection") else ""
-                    is_applied = job.get("url") in _tracked_urls
+                    _seniority = job.get("seniority_level", "")
+                    _SENIORITY_ICONS = {"VP": "🏆 VP", "Senior Director": "🎯 Sr.Dir", "Director": "📋 Dir"}
+                    seniority_tag = f"  {_SENIORITY_ICONS[_seniority]}" if _seniority in _SENIORITY_ICONS else ""
+                    _job_url = job.get("url", "")
+                    is_tracked = _job_url in _tracked_urls    # already in pipeline (any status)
+                    is_applied = _job_url in _applied_urls    # already marked applied or beyond
+                    star_tag = "  ⭐" if job.get("company", "").lower() in _target_company_names else ""
+
+                    # OSS data framework detection
+                    _oss = _oss_signal(job.get("title", ""), job.get("description", ""))
+                    oss_tag = "  🧊" if _oss else ""
 
                     # Industry + location priority badges
                     _IND_ICONS = {1: "🛡️", 2: "🔐", 3: "📊", 4: "💻", 5: "🏭"}
@@ -532,9 +650,15 @@ with tab_results:
                     loc_badge = f"{_LOC_ICONS.get(loc_p,'🇺🇸')} P{loc_p} {job.get('location_label','US')}"
 
                     with st.expander(
-                        f"{score_line}  **{job.get('title')}** — {job.get('company')}{conn_tag}{seen_tag}",
+                        f"{score_line}  **{job.get('title')}** — {job.get('company')}{seniority_tag}{star_tag}{oss_tag}{conn_tag}{seen_tag}",
                         expanded=False,
                     ):
+                        # OSS data framework highlight
+                        if _oss:
+                            st.markdown(
+                                "🧊 **OSS Data:** &nbsp;" + "&nbsp;&nbsp;".join(f"`{f}`" for f in _oss),
+                                unsafe_allow_html=True,
+                            )
                         # Priority badges row
                         badge_line = f"`{ind_badge}`&nbsp;&nbsp;`{loc_badge}`"
                         contacts = job.get("connection_contacts", [])
@@ -575,16 +699,30 @@ with tab_results:
                         if job.get("url"):
                             st.link_button("View on LinkedIn ↗", job["url"])
 
-                        col_apply, col_discard = st.columns(2)
-                        with col_apply:
-                            if is_applied:
-                                st.button("✅ Applied", key=f"apply_{job_key}", disabled=True, use_container_width=True)
+                        col_save, col_apply, col_discard = st.columns(3)
+                        with col_save:
+                            if is_tracked:
+                                st.button("📋 Saved", key=f"save_{job_key}", disabled=True, use_container_width=True)
                             else:
-                                if st.button("✅ Apply", key=f"apply_{job_key}", use_container_width=True):
+                                if st.button("📋 Save", key=f"save_{job_key}", use_container_width=True,
+                                             help="Add to pipeline at 'To Apply' stage"):
                                     resp = api_client.track_job_and_signal({
                                         **job,
                                         "run_id": run.get("run_id"),
                                         "status": "to_apply",
+                                    })
+                                    if resp.get("status") in ("added", "ok") or resp.get("status") is None:
+                                        st.rerun()
+                        with col_apply:
+                            if is_applied:
+                                st.button("✅ Applied", key=f"apply_{job_key}", disabled=True, use_container_width=True)
+                            else:
+                                if st.button("✅ Mark Applied", key=f"apply_{job_key}", use_container_width=True,
+                                             help="Record that you already applied"):
+                                    resp = api_client.track_job_and_signal({
+                                        **job,
+                                        "run_id": run.get("run_id"),
+                                        "status": "applied",
                                     })
                                     if resp.get("status") in ("added", "ok") or resp.get("status") is None:
                                         agent_info = resp.get("agent", {})
@@ -718,7 +856,10 @@ with tab_tracking:
 
         st.divider()
 
-        def _render_job_card(job, expanded=False):
+        def _render_job_card(job, expanded=False, idx=0):
+            # idx included in every key — prevents StreamlitDuplicateElementKey
+            # if the same URL somehow appears in multiple sections
+            k = f"{idx}_{job.get('url', job.get('title', str(idx)))}"
             fit = job.get("fit_score", 0)
             prof = job.get("profile_score", 0)
             fit_b = f"🟢 {fit}" if fit >= 75 else f"🟡 {fit}" if fit >= 50 else f"🔴 {fit}"
@@ -727,10 +868,21 @@ with tab_tracking:
             conn_tag = "  🤝" if job.get("has_connection") else ""
             current_status = job.get("status", "to_apply")
 
+            # OSS data framework detection
+            _t_oss = _oss_signal(job.get("title", ""), job.get("description", ""))
+            oss_tag = "  🧊" if _t_oss else ""
+
             with st.expander(
-                f"**{job.get('title')}** — {job.get('company')}  ·  {score_tag}{conn_tag}",
+                f"**{job.get('title')}** — {job.get('company')}  ·  {score_tag}{conn_tag}{oss_tag}",
                 expanded=expanded,
             ):
+                # OSS framework highlight (inside card)
+                if _t_oss:
+                    st.markdown(
+                        "🧊 **OSS Data:** &nbsp;" + "&nbsp;&nbsp;".join(f"`{f}`" for f in _t_oss),
+                        unsafe_allow_html=True,
+                    )
+
                 col_a, col_b = st.columns([2, 3])
                 with col_a:
                     st.write(f"📍 {job.get('location', '—')}")
@@ -761,11 +913,11 @@ with tab_tracking:
                     if current_status == "to_apply":
                         qcol1, qcol2 = st.columns(2)
                         with qcol1:
-                            if st.button("✉️ Mark Applied", key=f"mark_applied_{job['url']}", use_container_width=True):
+                            if st.button("✉️ Mark Applied", key=f"mark_applied_{k}", use_container_width=True):
                                 api_client.update_tracked_job(url=job["url"], status="applied")
                                 st.rerun()
                         with qcol2:
-                            if st.button("🗑 Remove", key=f"rm_{job['url']}", use_container_width=True):
+                            if st.button("🗑 Remove", key=f"rm_{k}", use_container_width=True):
                                 api_client.remove_tracked_job(job["url"])
                                 st.rerun()
 
@@ -774,25 +926,26 @@ with tab_tracking:
                         options=PIPELINE_STATUSES,
                         format_func=lambda s: STATUS_LABELS.get(s, s),
                         index=PIPELINE_STATUSES.index(current_status) if current_status in PIPELINE_STATUSES else 0,
-                        key=f"status_{job['url']}",
+                        key=f"status_{k}",
                     )
                     new_notes = st.text_area(
                         "Notes",
                         value=job.get("notes", ""),
                         height=80,
-                        key=f"notes_{job['url']}",
+                        key=f"notes_{k}",
                     )
                     scol1, scol2 = st.columns(2)
                     with scol1:
-                        if st.button("💾 Save", key=f"save_{job['url']}", use_container_width=True):
+                        if st.button("💾 Save", key=f"save_{k}", use_container_width=True):
                             api_client.update_tracked_job(url=job["url"], status=new_status, notes=new_notes)
                             st.rerun()
                     with scol2:
                         if current_status != "to_apply":  # already shown above for to_apply
-                            if st.button("🗑 Remove", key=f"remove_{job['url']}", use_container_width=True):
+                            if st.button("🗑 Remove", key=f"remove_{k}", use_container_width=True):
                                 api_client.remove_tracked_job(job["url"])
                                 st.rerun()
 
+        global_idx = 0
         for section_label, section_statuses in SECTIONS:
             section_jobs = [j for j in tracked if j.get("status") in section_statuses]
             if not section_jobs:
@@ -800,14 +953,161 @@ with tab_tracking:
             st.subheader(f"{section_label} ({len(section_jobs)})")
             for job in section_jobs:
                 is_new = job.get("url") in just_tracked
-                _render_job_card(job, expanded=is_new)
+                _render_job_card(job, expanded=is_new, idx=global_idx)
+                global_idx += 1
             st.divider()
 
         # Clear the just-tracked highlight after rendering
         st.session_state["just_tracked_urls"] = set()
 
 
-# ── Tab 5: Logs ───────────────────────────────────────────────────────────────
+# ── Tab 5: Companies ──────────────────────────────────────────────────────────
+with tab_companies:
+    st.header("🏢 Target Companies")
+    st.caption(
+        "Companies you're actively interested in. Jobs from these companies are marked ⭐ in Results. "
+        "Scraped less frequently than the main LinkedIn feed."
+    )
+
+    # ── Load companies ────────────────────────────────────────────────────────
+    try:
+        companies = api_client.get_companies()
+    except Exception as _e:
+        st.error(f"Could not load companies: {_e}")
+        companies = []
+
+    # ── Global frequency control ──────────────────────────────────────────────
+    freq_val = companies[0].get("scrape_frequency_days", 7) if companies else 7
+    col_freq1, col_freq2 = st.columns([2, 4])
+    with col_freq1:
+        new_freq = st.number_input(
+            "Check every N days", min_value=1, max_value=90,
+            value=int(freq_val),
+            help="How often to scrape these companies' job boards (independent of main daily run)"
+        )
+        if st.button("💾 Save Frequency"):
+            if api_client.update_scrape_frequency(int(new_freq)):
+                st.success(f"Frequency updated to every {new_freq} day(s)")
+                st.rerun()
+
+    st.divider()
+
+    # ── Summary metrics ───────────────────────────────────────────────────────
+    total    = len(companies)
+    enabled  = sum(1 for c in companies if c.get("enabled"))
+    high_pri = sum(1 for c in companies if c.get("priority") == "high" and c.get("enabled"))
+    mc1, mc2, mc3 = st.columns(3)
+    mc1.metric("Total Companies", total)
+    mc2.metric("Enabled", enabled)
+    mc3.metric("High Priority", high_pri)
+
+    st.divider()
+
+    # ── Add new company ───────────────────────────────────────────────────────
+    with st.expander("➕ Add New Company", expanded=False):
+        col_a1, col_a2 = st.columns(2)
+        with col_a1:
+            new_name     = st.text_input("Company Name *")
+            new_cat      = st.selectbox("Category", ["security", "data-ai", "saas", "other"])
+            new_subcat   = st.text_input("Subcategory (e.g. IAM, SASE, XDR)")
+        with col_a2:
+            new_url      = st.text_input("Career Page URL")
+            new_priority = st.selectbox("Priority", ["high", "medium", "low"])
+            new_enabled  = st.checkbox("Enabled", value=True)
+
+        if st.button("Add Company", type="primary"):
+            if not new_name.strip():
+                st.error("Company name is required.")
+            else:
+                result = api_client.add_company({
+                    "name":        new_name.strip(),
+                    "category":    new_cat,
+                    "subcategory": new_subcat.strip(),
+                    "career_url":  new_url.strip(),
+                    "priority":    new_priority,
+                    "enabled":     new_enabled,
+                })
+                if result:
+                    st.success(f"Added {new_name}")
+                    st.rerun()
+                else:
+                    st.error("Failed to add — company may already exist.")
+
+    st.divider()
+
+    # ── Company list grouped by category ─────────────────────────────────────
+    PRIORITY_ORDER = {"high": 0, "medium": 1, "low": 2}
+    CATEGORY_ICONS = {"security": "🛡️", "data-ai": "📊", "saas": "💻", "other": "🏭"}
+
+    # Group by category
+    from collections import defaultdict
+    by_cat = defaultdict(list)
+    for c in sorted(companies, key=lambda x: (PRIORITY_ORDER.get(x.get("priority", "low"), 2), x["name"])):
+        by_cat[c.get("category", "other")].append(c)
+
+    # Filter controls
+    filter_col1, filter_col2 = st.columns([2, 2])
+    with filter_col1:
+        show_disabled = st.checkbox("Show disabled companies", value=False)
+    with filter_col2:
+        cat_filter = st.selectbox(
+            "Filter by category",
+            ["All"] + sorted(by_cat.keys()),
+            label_visibility="collapsed",
+        )
+
+    for category, cat_companies in sorted(by_cat.items()):
+        if cat_filter != "All" and category != cat_filter:
+            continue
+        visible = [c for c in cat_companies if show_disabled or c.get("enabled")]
+        if not visible:
+            continue
+
+        icon = CATEGORY_ICONS.get(category, "🏭")
+        st.subheader(f"{icon} {category.title()} ({len(visible)})")
+
+        for company in visible:
+            name        = company["name"]
+            enabled_now = company.get("enabled", True)
+            priority    = company.get("priority", "medium")
+            subcat      = company.get("subcategory", "")
+            career_url  = company.get("career_url", "")
+            last_scraped= company.get("last_scraped")
+
+            pri_color = "🟢" if priority == "high" else "🟡" if priority == "medium" else "🔴"
+            status_icon = "✅" if enabled_now else "⏸️"
+
+            col_c1, col_c2, col_c3, col_c4 = st.columns([3, 1, 1, 1])
+            with col_c1:
+                label = f"{status_icon} **{name}**"
+                if subcat:
+                    label += f" `{subcat}`"
+                if career_url:
+                    label += f"  [↗]({career_url})"
+                st.markdown(label)
+                if last_scraped:
+                    st.caption(f"Last checked: {last_scraped[:10]}")
+                else:
+                    st.caption("Never checked")
+            with col_c2:
+                st.markdown(f"{pri_color} {priority.title()}")
+            with col_c3:
+                btn_label = "Disable" if enabled_now else "Enable"
+                if st.button(btn_label, key=f"toggle_{name}"):
+                    api_client.toggle_company(name, not enabled_now)
+                    st.rerun()
+            with col_c4:
+                if st.button("🗑️", key=f"del_{name}", help=f"Remove {name}"):
+                    if api_client.delete_company(name):
+                        st.success(f"Removed {name}")
+                        st.rerun()
+                    else:
+                        st.error("Could not remove.")
+
+        st.divider()
+
+
+# ── Tab 6: Logs ───────────────────────────────────────────────────────────────
 with tab_logs:
     st.header("Run Logs")
 

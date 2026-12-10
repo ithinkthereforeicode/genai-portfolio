@@ -12,7 +12,7 @@
 ┌──────────────────────────────────────────────┐
 │  Streamlit UI  (src/app.py)                  │
 │  Tabs: Configure · Run · Results · Tracking  │
-│         Logs                                 │
+│         Companies · Logs                     │
 └──────────────────┬───────────────────────────┘
                    │ HTTP  (src/api_client.py)
 ┌──────────────────▼───────────────────────────┐
@@ -250,7 +250,31 @@ temperature: 0.1
 # config/keywords.yaml — shared keyword lists
 citizenship_exclude: [US citizen, security clearance, ...]
 domain_experience_rule: "..."
+
+# config/target_companies.yaml — watch list of interested companies
+# Jobs from these companies are marked ⭐ in Results.
+# Scraped independently of the main daily LinkedIn feed.
+scrape_frequency_days: 7   # configurable from Companies tab
+companies:
+  - name: Okta
+    category: security
+    subcategory: IAM
+    career_url: https://www.okta.com/company/careers/
+    priority: high          # high | medium | low
+    enabled: true
+  # ... 45 more companies (Bay Area security companies pre-populated)
 ```
+
+### Target Companies runtime state
+
+Runtime state (last_scraped, enabled overrides) is stored separately in
+`data/company_state.json` so the YAML can be edited freely without losing state.
+
+| File | Purpose |
+|------|---------|
+| `config/target_companies.yaml` | Source of truth for company list (human-editable) |
+| `data/company_state.json` | Runtime state: last_scraped timestamps, enabled overrides |
+| `src/company_store.py` | Load/save + merge config + state. Public API: `get_companies()`, `is_target_company()`, `mark_scraped()`, `due_for_scrape()` |
 
 ---
 
@@ -440,6 +464,142 @@ Status:  prototype only; unused in main flow
 ```
 
 This is the skeleton for the agentic preference-learning harness. The loop pattern is right; tools and integration point need redesigning.
+
+---
+
+## LangGraph parallel branch (planned: job_graph.py)
+
+`job_picker.py` stays unchanged. `job_graph.py` is an alternative orchestrator wired via a config flag.
+
+```
+USE_GRAPH=true → api.py calls run_job_graph() instead of run_job_search()
+```
+
+### Graph architecture
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  job_graph.py  (LangGraph StateGraph)                           │
+│                                                                 │
+│   [delta_agent]                                                 │
+│        │  companies_to_check: List[str]                         │
+│        │                                                        │
+│   ─────┼─── Send() fan-out per company ────────────────────     │
+│        │                                                        │
+│  [greenhouse_agent]  [linkedin_agent]  [workday_agent]          │
+│  (parallel)          (parallel)        (parallel)               │
+│        │                                                        │
+│   ─────┼─── merge via Annotated[List, operator.add] ───────     │
+│        │                                                        │
+│   [filter_node]   (title filter, LLM skip check)               │
+│        │                                                        │
+│   ─────┼─── Send() fan-out per job ─────────────────────        │
+│        │                                                        │
+│  [score_agent × N]   (LLM score + profile match, parallel)      │
+│        │                                                        │
+│   [store_node]    (persist to store.py, mark_scraped)           │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+### State schema
+
+```python
+class NodeTelemetry(TypedDict):
+    node:        str
+    started_at:  str        # ISO UTC
+    elapsed_ms:  int
+    items_in:    int
+    items_out:   int
+    cost_usd:    float      # LLM cost estimate; 0.0 for non-LLM nodes
+    error:       Optional[str]
+
+class JobSearchState(TypedDict):
+    # Pipeline data
+    run_id:             str
+    track:              str
+    triggered_by:       str
+    companies_to_check: List[str]
+    company_results:    Annotated[List[CompanyResult], operator.add]
+    raw_jobs:           Annotated[List[dict], operator.add]
+    filtered_jobs:      List[dict]
+    scored_jobs:        Annotated[List[dict], operator.add]
+    skipped_jobs:       Annotated[List[dict], operator.add]
+    # Telemetry — every node appends its own metrics
+    telemetry:          Annotated[List[NodeTelemetry], operator.add]
+    errors:             Annotated[List[str],           operator.add]
+    total_cost_usd:     float
+```
+
+`Annotated[List, operator.add]` is the LangGraph reducer pattern for parallel merge — each branch
+appends to the list independently; the graph merges all results after join.
+
+### @traced decorator
+
+Every node is wrapped with `@traced(node_name, count_key)` which:
+- Times the node (elapsed_ms)
+- Counts items in / items out via `count_key` state field
+- Captures any exception and routes to `errors`
+- Appends one `NodeTelemetry` entry to state (picked up by reducer)
+- Emits a structured log line via `logger.log_event()`
+
+### Telemetry visibility
+
+**LangSmith (free tier):** Set `LANGCHAIN_TRACING_V2=true` and `LANGCHAIN_API_KEY` — automatic visual
+trace of every node with timing, state in/out, and error highlights.
+
+**State endpoint:** `GET /api/graph/telemetry` returns the last run's `NodeTelemetry[]` so the
+Streamlit Companies tab can render a pipeline funnel:
+
+```
+12 companies checked → 3 had updates → 47 raw jobs → 8 leadership roles
+→ 5 scored → 3 surfaced  |  $0.0006 LLM cost  |  4.1s total
+```
+
+**Checkpoint access:** LangGraph's `MemorySaver` enables `app.get_state_history(config)` —
+any past run's full state can be replayed node-by-node for debugging.
+
+### Files to create
+
+| File | Role |
+|------|------|
+| `src/job_graph/state.py` | `JobSearchState`, `NodeTelemetry`, `CompanyResult` TypedDicts |
+| `src/job_graph/telemetry.py` | `@traced` decorator |
+| `src/job_graph/nodes.py` | `delta_agent`, `greenhouse_agent`, `filter_node`, `score_agent`, `store_node` |
+| `src/job_graph/graph.py` | `StateGraph` wiring, `Send()` fan-outs, `MemorySaver` checkpoint |
+| `src/job_graph/__init__.py` | `run_job_graph()` entry point |
+
+### ATS API registry (confirmed)
+
+| Company | ATS | Slug | Jobs |
+|---------|-----|------|------|
+| Zscaler | Greenhouse | `zscaler` | ~359 |
+| Okta | Greenhouse | `okta` | ~310 |
+| Netskope | Greenhouse | `netskope` | ~140 |
+| Rubrik | Greenhouse | `rubrik` | ~138 |
+| Abnormal Security | Greenhouse | `abnormalsecurity` | ~65 |
+| Orca Security | Greenhouse | `orcasecurity` | ~11 |
+| Lookout | Greenhouse | `lookout` | ~2 |
+| CrowdStrike | Workday | `crowdstrike.wd5/crowdstrikecareers` | ~426 |
+| Proofpoint | Workday | `proofpoint.wd5/proofpointcareers` | ~143 |
+| Sysdig | Lever | `sysdig` | ~14 |
+
+Delta detection: job ID sets stored in `data/company_job_ids.json`. Only new IDs pass to scoring.
+
+### What improves vs job_picker.py
+
+| Concern | job_picker.py | job_graph.py |
+|---------|--------------|--------------|
+| Scraping | Sequential companies | Parallel via Send() |
+| Observability | Log lines only | Full state at each node, LangSmith trace |
+| Failure isolation | Exception propagates | Node error → errors[], others continue |
+| State replay | None | MemorySaver → any checkpoint inspectable |
+| Cost tracking | Manual log lines | Per-node cost accumulator |
+
+### What stays the same
+
+- `job_picker.py` is untouched — LinkedIn scraping via Playwright remains sequential (browser is shared)
+- `store.py`, `models.py`, `job_filter.py`, `llm_client.py` — all reused unchanged
+- All API endpoints except the new `/api/run` routes `USE_GRAPH` check and `/api/graph/telemetry`
 
 ---
 

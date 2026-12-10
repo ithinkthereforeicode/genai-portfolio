@@ -28,6 +28,7 @@ class JobResult:
     location_label: str = ""        # e.g. "Bay Area"
     has_connection: bool = False    # True if user has senior LinkedIn contact at this company
     connection_contacts: List[str] = field(default_factory=list)  # ["Jane Doe — VP Eng"]
+    seniority_level: str = ""       # "VP", "Senior Director", "Director", or ""
 
 @dataclass
 class SkippedJob:
@@ -61,6 +62,7 @@ class TrackedJob:
     location_label: str = ""
     has_connection: bool = False
     connection_contacts: List[str] = field(default_factory=list)
+    seniority_level: str = ""
 
 
 @dataclass

@@ -1,6 +1,22 @@
-provider: lmstudio
-model: google/gemma-4-12b-qat
+# config/llm.yaml — LLM provider configuration
+#
+# Active provider is set by LLM_PROVIDER env var (overrides 'provider' below).
+# Active model is set by FILTER_MODEL env var (overrides 'model' below).
+#
+# Current flow:
+#   Primary:  OpenRouter → qwen/qwen-2.5-7b-instruct:free  (free tier)
+#             On 429 rate-limit → auto-upgrades to paid qwen/qwen-2.5-7b-instruct
+#   Fallback: OpenRouter → qwen/qwen-2.5-72b-instruct      (paid, higher quality)
+#             Used only if primary throws a non-billing exception
+
+provider: openrouter
+model: qwen/qwen-2.5-7b-instruct:free   # overridden by FILTER_MODEL env var
+
 max_tokens: 400
 temperature: 0.1
-fallback_provider: lmstudio
-fallback_model: google/gemma-4-12b-qat
+
+# Fallback: kicks in if primary provider throws (network error, auth failure, etc.)
+# Note: 429 rate-limit on :free is handled transparently inside llm_client.py
+#       and does NOT trigger this fallback — it upgrades to paid inline instead.
+fallback_provider: openrouter
+fallback_model: qwen/qwen-2.5-72b-instruct

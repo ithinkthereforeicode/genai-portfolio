@@ -267,3 +267,65 @@ def dismiss_agent_suggestion(suggestion_id: str) -> bool:
         return True
     except Exception:
         return False
+
+
+# ── ATS Graph ────────────────────────────────────────────────────────────────
+
+def list_ats_companies() -> list:
+    """Return all companies in the ATS registry with ats_type and slug."""
+    try:
+        return _get("/api/ats/companies")
+    except Exception:
+        return []
+
+
+def trigger_ats_run(companies: list = None, track: str = "identity-security") -> dict:
+    """Trigger the LangGraph ATS scraper. Returns run summary."""
+    data = {"track": track}
+    if companies:
+        data["companies"] = companies
+    return _post("/api/ats/run", data)
+
+
+# ── Target Companies ──────────────────────────────────────────────────────────
+
+def get_companies() -> list:
+    """Return full target companies list with runtime state."""
+    try:
+        return _get("/api/companies")
+    except Exception:
+        return []
+
+
+def toggle_company(name: str, enabled: bool) -> dict:
+    """Enable or disable a target company."""
+    try:
+        return _patch(f"/api/companies/{name}", {"enabled": enabled})
+    except Exception:
+        return {}
+
+
+def add_company(data: dict) -> dict:
+    """Add a new company to the target list."""
+    try:
+        return _post("/api/companies", data)
+    except Exception:
+        return {}
+
+
+def delete_company(name: str) -> bool:
+    """Remove a company from the target list."""
+    try:
+        _delete(f"/api/companies/{name}")
+        return True
+    except Exception:
+        return False
+
+
+def update_scrape_frequency(days: int) -> bool:
+    """Update the global scrape frequency in days."""
+    try:
+        _patch("/api/companies/frequency", {"days": days})
+        return True
+    except Exception:
+        return False

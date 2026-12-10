@@ -10,6 +10,7 @@ from typing import Optional, List
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 
 from src import store
 from src.config import (
@@ -20,6 +21,8 @@ from src.config import (
 )
 from src.scheduler import set_schedule, get_schedule_status, start_scheduler
 from src.job_picker import run_job_search
+from src.job_graph import run_ats_search
+from src.job_graph.nodes import ATS_REGISTRY
 from src.logger import logger
 from src.preference_agent import agent as pref_agent
 from src.preference_store import (
@@ -114,6 +117,39 @@ def run_status():
         "completed_at": latest.completed_at,
         "jobs_found": len(latest.jobs),
     }
+
+
+# ── ATS Graph ────────────────────────────────────────────────────────────────
+
+class _ATSRunRequest(BaseModel):
+    companies: Optional[List[str]] = None
+    track: str = "identity-security"
+
+
+@app.post("/api/ats/run")
+async def trigger_ats_run(body: _ATSRunRequest = _ATSRunRequest()):
+    """
+    Trigger the LangGraph ATS scraper.
+    Scrapes Greenhouse / Lever company job portals in parallel.
+    Results land in the same store as LinkedIn runs — Tracking tab sees them.
+    """
+    result = await run_ats_search(companies=body.companies, track=body.track)
+    return {
+        "run_id":      result.run_id,
+        "status":      "completed",
+        "jobs_found":  len(result.jobs),
+        "jobs_skipped": len(result.skipped),
+        "track":       result.track,
+    }
+
+
+@app.get("/api/ats/companies")
+def list_ats_companies():
+    """List all companies in the ATS registry with their ATS type."""
+    return [
+        {"company": name, "ats_type": ats, "slug": slug}
+        for name, (ats, slug, _) in ATS_REGISTRY.items()
+    ]
 
 
 # ── Schedule ──────────────────────────────────────────────────────────────────
@@ -285,6 +321,82 @@ def auto_discard():
     """Auto-discard kept jobs from runs older than 7 days that were never tracked."""
     n = store.auto_discard_old_results(max_age_days=7)
     return {"discarded": n}
+
+
+# ── Target Companies ──────────────────────────────────────────────────────────
+
+@app.get("/api/companies")
+def get_companies_endpoint():
+    """Return full target companies list with runtime state merged in."""
+    from src.company_store import get_companies
+    return get_companies()
+
+
+@app.patch("/api/companies/{name}")
+def patch_company_endpoint(name: str, data: dict):
+    """Toggle enabled/disabled for a company."""
+    from src.company_store import update_company
+    updated = update_company(name, enabled=data.get("enabled"))
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Company not found: {name}")
+    return updated
+
+
+@app.post("/api/companies")
+def add_company_endpoint(data: dict):
+    """Add a new company to target_companies.yaml."""
+    import yaml
+    from pathlib import Path
+    cfg_path = Path(__file__).parent.parent / "config" / "target_companies.yaml"
+    with open(cfg_path) as f:
+        cfg = yaml.safe_load(f)
+    # Check duplicate
+    names = [c["name"].lower() for c in cfg.get("companies", [])]
+    if data.get("name", "").lower() in names:
+        raise HTTPException(status_code=409, detail="Company already exists")
+    new_entry = {
+        "name":        data.get("name", ""),
+        "category":    data.get("category", ""),
+        "subcategory": data.get("subcategory", ""),
+        "career_url":  data.get("career_url", ""),
+        "priority":    data.get("priority", "medium"),
+        "enabled":     data.get("enabled", True),
+    }
+    cfg.setdefault("companies", []).append(new_entry)
+    with open(cfg_path, "w") as f:
+        yaml.dump(cfg, f, allow_unicode=True, sort_keys=False)
+    return new_entry
+
+
+@app.delete("/api/companies/{name}")
+def delete_company_endpoint(name: str):
+    """Remove a company from target_companies.yaml."""
+    import yaml
+    from pathlib import Path
+    cfg_path = Path(__file__).parent.parent / "config" / "target_companies.yaml"
+    with open(cfg_path) as f:
+        cfg = yaml.safe_load(f)
+    before = len(cfg.get("companies", []))
+    cfg["companies"] = [c for c in cfg.get("companies", []) if c["name"].lower() != name.lower()]
+    if len(cfg["companies"]) == before:
+        raise HTTPException(status_code=404, detail=f"Company not found: {name}")
+    with open(cfg_path, "w") as f:
+        yaml.dump(cfg, f, allow_unicode=True, sort_keys=False)
+    return {"status": "deleted", "name": name}
+
+
+@app.patch("/api/companies/frequency")
+def update_frequency_endpoint(data: dict):
+    """Update global scrape frequency in days."""
+    import yaml
+    from pathlib import Path
+    cfg_path = Path(__file__).parent.parent / "config" / "target_companies.yaml"
+    with open(cfg_path) as f:
+        cfg = yaml.safe_load(f)
+    cfg["scrape_frequency_days"] = int(data.get("days", 7))
+    with open(cfg_path, "w") as f:
+        yaml.dump(cfg, f, allow_unicode=True, sort_keys=False)
+    return {"scrape_frequency_days": cfg["scrape_frequency_days"]}
 
 
 # ── Logs ──────────────────────────────────────────────────────────────────────
