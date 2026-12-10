@@ -6,7 +6,7 @@ All config I/O via src/config.py, all result I/O via src/store.py.
 """
 
 from dataclasses import asdict
-from typing import Optional, List
+from typing import List, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
