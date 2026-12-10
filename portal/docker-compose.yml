@@ -1,0 +1,70 @@
+# docker-compose.yml — for cloud deployment
+# Usage: docker compose up --build
+#
+# Env vars to set in production (.env or cloud secrets):
+#   RESUME_APP_API_URL   (default http://resume-api:8000)
+#   RESUME_APP_UI_URL    (default http://resume-ui:8501)
+
+version: "3.9"
+
+services:
+
+  # ── Portal ─────────────────────────────────────────────────────
+  portal:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      - PORT=3000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - resume-api
+      - resume-ui
+    restart: unless-stopped
+
+  # ── Resume App: FastAPI backend ────────────────────────────────
+  resume-api:
+    build:
+      context: ../projects/resume-app
+      dockerfile: Dockerfile
+    command: uvicorn src.api:app --host 0.0.0.0 --port 8000
+    volumes:
+      - resume-data:/app/data
+    environment:
+      - LLM_PROVIDER=${LLM_PROVIDER:-openrouter}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  # ── Resume App: Streamlit UI ───────────────────────────────────
+  resume-ui:
+    build:
+      context: ../projects/resume-app
+      dockerfile: Dockerfile
+    command: streamlit run src/app.py --server.port 8501 --server.address 0.0.0.0
+    environment:
+      - API_URL=http://resume-api:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      - resume-api
+    restart: unless-stopped
+
+  # ── Nginx gateway ──────────────────────────────────────────────
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.docker.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - portal
+      - resume-api
+      - resume-ui
+    restart: unless-stopped
+
+volumes:
+  resume-data:

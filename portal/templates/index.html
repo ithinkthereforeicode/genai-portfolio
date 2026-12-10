@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GenAI Portfolio</title>
+<style>
+/* ── Tokens ─────────────────────────────────────────────────────── */
+:root {
+  --bg:       #0B0F1A;
+  --surface:  #111827;
+  --surface2: #1A2235;
+  --border:   #1E2D45;
+  --text:     #E2E8F4;
+  --muted:    #6B7FA3;
+  --accent:   #3B82F6;
+  --green:    #10B981;
+  --red:      #EF4444;
+  --amber:    #F59E0B;
+  --mono:     'SF Mono','Cascadia Code','Fira Code',monospace;
+  --sans:     'Inter','Helvetica Neue',system-ui,sans-serif;
+  --radius:   10px;
+}
+/* single visual world — dark technical dashboard */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html { font-size: 15px; }
+body {
+  font-family: var(--sans);
+  background: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+  line-height: 1.6;
+}
+
+/* ── Layout ─────────────────────────────────────────────────────── */
+.shell {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 0 24px 80px;
+}
+
+/* ── Header ─────────────────────────────────────────────────────── */
+header {
+  padding: 48px 0 36px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 40px;
+}
+.header-left h1 {
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: var(--text);
+  line-height: 1;
+}
+.header-left h1 span {
+  background: linear-gradient(135deg, #3B82F6, #8B5CF6);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+.header-left p {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.header-stats {
+  display: flex;
+  gap: 24px;
+}
+.stat {
+  text-align: right;
+}
+.stat-num {
+  font-family: var(--mono);
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1;
+}
+.stat-num.green { color: var(--green); }
+.stat-label {
+  font-size: 11px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  margin-top: 2px;
+}
+
+/* ── Section ────────────────────────────────────────────────────── */
+.section-title {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 16px;
+}
+
+/* ── App grid ───────────────────────────────────────────────────── */
+.app-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 16px;
+  margin-bottom: 48px;
+}
+
+/* ── App card ───────────────────────────────────────────────────── */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 22px 22px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  transition: border-color 0.15s, transform 0.12s;
+  position: relative;
+  overflow: hidden;
+}
+.card::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 3px;
+  background: var(--card-accent, var(--accent));
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+.card:not(.card-planned):hover {
+  border-color: var(--card-accent, var(--accent));
+  transform: translateY(-2px);
+}
+.card-planned {
+  opacity: 0.55;
+}
+
+.card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.card-icon {
+  font-size: 28px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.card-status {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 20px;
+  white-space: nowrap;
+}
+.status-live    { background: rgba(16,185,129,0.12); color: var(--green); }
+.status-down    { background: rgba(239,68,68,0.12);  color: var(--red);   }
+.status-planned { background: rgba(245,158,11,0.12); color: var(--amber); }
+.status-dot {
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.dot-live    { background: var(--green); box-shadow: 0 0 6px var(--green); animation: pulse 2s infinite; }
+.dot-down    { background: var(--red); }
+.dot-planned { background: var(--amber); }
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.4; }
+}
+
+.card-name {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  margin-top: 4px;
+}
+.card-tagline {
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 2px;
+  line-height: 1.4;
+}
+
+.card-desc {
+  font-size: 13px;
+  color: #8CA3C8;
+  line-height: 1.55;
+}
+
+.card-tags {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tag {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  padding: 2px 7px;
+  border-radius: 4px;
+  letter-spacing: 0.04em;
+}
+
+.card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  gap: 8px;
+}
+.card-latency {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.btn-launch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--card-accent, var(--accent));
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 16px;
+  border-radius: 6px;
+  text-decoration: none;
+  transition: opacity 0.15s;
+  white-space: nowrap;
+}
+.btn-launch:hover { opacity: 0.88; }
+.btn-launch.disabled {
+  background: var(--surface2);
+  color: var(--muted);
+  pointer-events: none;
+}
+.btn-launch svg { width: 13px; height: 13px; fill: currentColor; }
+
+/* ── Footer ─────────────────────────────────────────────────────── */
+footer {
+  border-top: 1px solid var(--border);
+  padding-top: 20px;
+  color: var(--muted);
+  font-size: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.footer-api {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.footer-api a { color: var(--muted); text-decoration: underline; }
+
+/* ── Responsive ─────────────────────────────────────────────────── */
+@media (max-width: 540px) {
+  header { flex-direction: column; align-items: flex-start; }
+  .header-stats { flex-direction: row; }
+  .stat { text-align: left; }
+}
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <!-- Header -->
+  <header>
+    <div class="header-left">
+      <h1>GenAI <span>Portfolio</span></h1>
+      <p>Personal AI engineering projects — live status</p>
+    </div>
+    <div class="header-stats">
+      <div class="stat">
+        <div class="stat-num green">{{ live_count }}</div>
+        <div class="stat-label">Running</div>
+      </div>
+      <div class="stat">
+        <div class="stat-num">{{ total_count }}</div>
+        <div class="stat-label">Total apps</div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Live apps -->
+  {% set live_apps    = apps | selectattr("planned", "equalto", false) | list %}
+  {% set planned_apps = apps | selectattr("planned", "equalto", true)  | list %}
+
+  {% if live_apps %}
+  <div class="section-title">Apps</div>
+  <div class="app-grid">
+    {% for a in live_apps %}
+    <div class="card" style="--card-accent: {{ a.color }}">
+      <div class="card-top">
+        <span class="card-icon">{{ a.icon }}</span>
+        {% if a.live %}
+        <span class="card-status status-live">
+          <span class="status-dot dot-live"></span> Live
+        </span>
+        {% else %}
+        <span class="card-status status-down">
+          <span class="status-dot dot-down"></span> Down
+        </span>
+        {% endif %}
+      </div>
+
+      <div>
+        <div class="card-name">{{ a.name }}</div>
+        <div class="card-tagline">{{ a.tagline }}</div>
+      </div>
+
+      <div class="card-desc">{{ a.description }}</div>
+
+      <div class="card-tags">
+        {% for t in a.tags %}
+        <span class="tag">{{ t }}</span>
+        {% endfor %}
+      </div>
+
+      <div class="card-footer">
+        <span class="card-latency">
+          {% if a.latency_ms is not none %}
+            {{ a.latency_ms }}ms
+          {% elif not a.live %}
+            —
+          {% endif %}
+        </span>
+        {% if a.live %}
+        <a class="btn-launch" href="{{ a.url }}" target="_blank">
+          Launch
+          <svg viewBox="0 0 16 16"><path d="M6 3h7v7l-2-2-4 4-1.5-1.5 4-4L8 5zM3 5H1v9h9v-2H3z"/></svg>
+        </a>
+        {% else %}
+        <span class="btn-launch disabled">Offline</span>
+        {% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <!-- Planned apps -->
+  {% if planned_apps %}
+  <div class="section-title" style="margin-top:8px">Planned</div>
+  <div class="app-grid">
+    {% for a in planned_apps %}
+    <div class="card card-planned" style="--card-accent: {{ a.color }}">
+      <div class="card-top">
+        <span class="card-icon">{{ a.icon }}</span>
+        <span class="card-status status-planned">
+          <span class="status-dot dot-planned"></span> Planned
+        </span>
+      </div>
+      <div>
+        <div class="card-name">{{ a.name }}</div>
+        <div class="card-tagline">{{ a.tagline }}</div>
+      </div>
+      <div class="card-desc">{{ a.description }}</div>
+      <div class="card-tags">
+        {% for t in a.tags %}
+        <span class="tag">{{ t }}</span>
+        {% endfor %}
+      </div>
+      <div class="card-footer">
+        <span class="card-latency">—</span>
+        <span class="btn-launch disabled">Coming soon</span>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <footer>
+    <span>Sachin Joshi · GenAI Portfolio</span>
+    <span class="footer-api">
+      <a href="/api/status">/api/status</a> &nbsp;·&nbsp;
+      <a href="/healthz">/healthz</a>
+    </span>
+  </footer>
+
+</div>
+</body>
+</html>
