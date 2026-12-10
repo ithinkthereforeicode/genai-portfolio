@@ -1,0 +1,22 @@
+{
+  "claude_cmd": ["claude"],
+  "models": {
+    "specs": "sonnet",
+    "spec_review": "sonnet",
+    "code": "sonnet",
+    "test_eval": "sonnet",
+    "uat": "sonnet",
+    "quality_security": "sonnet",
+    "deploy": "haiku",
+    "watch": "sonnet"
+  },
+  "max_attempts_per_stage": 4,
+  "max_total_loops": 12,
+  "stage_timeout_s": 1500,
+  "gates": {
+    "spec_approval": true,
+    "deploy_approval_tier_a": true
+  },
+  "canary_percent": 10,
+  "watch_today": "2026-12-15"
+}
